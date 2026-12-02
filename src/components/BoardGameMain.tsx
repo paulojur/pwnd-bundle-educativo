@@ -11,6 +11,8 @@ import { PrintAndPlayModal } from './PrintAndPlayModal';
 import { PlayerAidModal } from './PlayerAidModal';
 import { ProgramSelectorModal } from './ProgramSelectorModal';
 import { ObserverMetricsModal, DeckPeekModal, computeMatchHighlights } from './ObserverMetricsModal';
+import { MobileGameLayout } from './MobileGameLayout';
+import { useIsMobile } from '../utils/useIsMobile';
 import { ARCHETYPES, PROGRAM_CARDS, ProgramCard } from '../data/cardsData';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getLocalizedPlayerName, getLocalizedArchetype, getLocalizedProgram } from '../i18n/cardTranslations';
@@ -105,6 +107,9 @@ const BoardGameContent: React.FC = () => {
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [observerModalOpen, setObserverModalOpen] = useState<boolean>(false);
   const [voluntaryProgramModalOpen, setVoluntaryProgramModalOpen] = useState<boolean>(false);
+  const isMobileViewport = useIsMobile(820);
+  const [forceDesktopView, setForceDesktopView] = useState<boolean>(false);
+  const showMobileLayout = isMobileViewport && !forceDesktopView;
 
   // Estados da enquete rápida de fim de partida (Playtest Feedback)
   const [fbPacing, setFbPacing] = useState<string>('No tempo certo');
@@ -227,7 +232,41 @@ const BoardGameContent: React.FC = () => {
   const totalBountyInRisk = vulnValueInRisk + progBonusInRisk;
 
   return (
-    <div style={{ width: '96%', maxWidth: '1540px', margin: '0 auto', padding: '16px 12px' }}>
+    <div
+      style={
+        showMobileLayout
+          ? { width: '100%', margin: 0, padding: 0 }
+          : { width: '96%', maxWidth: '1540px', margin: '0 auto', padding: '16px 12px' }
+      }
+    >
+      {/* Botão flutuante para retornar ao modo Mobile caso o usuário tenha forçado a visão Desktop no celular */}
+      {isMobileViewport && forceDesktopView && (
+        <button
+          onClick={() => {
+            soundFx.playClick();
+            setForceDesktopView(false);
+          }}
+          style={{
+            position: 'fixed',
+            bottom: '14px',
+            left: '14px',
+            zIndex: 10002,
+            padding: '8px 12px',
+            background: '#2B2620',
+            color: '#FAF6EE',
+            border: '2px solid #D97706',
+            borderRadius: '999px',
+            fontFamily: 'monospace',
+            fontSize: '11px',
+            fontWeight: 900,
+            boxShadow: '0 4px 14px rgba(0,0,0,0.4)',
+            cursor: 'pointer'
+          }}
+        >
+          📱 {language === 'en' ? 'Back to Mobile View' : 'Voltar p/ Modo Mobile'}
+        </button>
+      )}
+
       {/* TOAST / BANNER DE NOTIFICAÇÃO DE EVENTO RECEBIDO EM TEMPO REAL */}
       {incomingAlertNotification && (
         <div
@@ -237,8 +276,8 @@ const BoardGameContent: React.FC = () => {
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 10001,
-            minWidth: '340px',
-            maxWidth: '560px',
+            minWidth: 'min(340px, 92vw)',
+            maxWidth: 'min(560px, 94vw)',
             background: incomingAlertNotification.type === 'positive' ? '#F0FDF4' : '#FEF2F2',
             border: `2px solid ${incomingAlertNotification.type === 'positive' ? '#16A34A' : '#DC2626'}`,
             boxShadow: '0 12px 36px rgba(0,0,0,0.4)',
@@ -280,6 +319,18 @@ const BoardGameContent: React.FC = () => {
         </div>
       )}
 
+      {showMobileLayout ? (
+        <MobileGameLayout
+          humanPlayerData={humanPlayerData}
+          onOpenProgramSelector={() => setVoluntaryProgramModalOpen(true)}
+          onOpenMultiplayer={() => setMultiplayerModalOpen(true)}
+          onOpenPlayerAid={() => setPlayerAidModalOpen(true)}
+          onOpenObserver={() => setObserverModalOpen(true)}
+          onLeaveRoom={handleLeaveRoom}
+          onForceDesktop={() => setForceDesktopView(true)}
+        />
+      ) : (
+      <>
       {/* COMPACT TABLETOP TOP BAR / MENU */}
       <header
         style={{
@@ -809,6 +860,8 @@ const BoardGameContent: React.FC = () => {
           />
         </>
       )}
+      </>
+      )}
 
       {/* MODAL DE SELEÇÃO DE PROGRAMA (OBRIGATÓRIO APÓS REPORT/PATCH OU TROCA 1 AP) */}
       <ProgramSelectorModal
@@ -918,6 +971,8 @@ const BoardGameContent: React.FC = () => {
             style={{
               maxWidth: '480px',
               width: '90%',
+              maxHeight: '90dvh',
+              overflowY: 'auto',
               padding: '28px',
               textAlign: 'center',
               background: '#FAF6EE',

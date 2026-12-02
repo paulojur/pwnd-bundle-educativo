@@ -1230,6 +1230,8 @@ export const DeckPeekModal: React.FC = () => {
         style={{
           maxWidth: '720px',
           width: '95%',
+          maxHeight: '90dvh',
+          overflowY: 'auto',
           background: '#FAF6EE',
           border: '3px solid #2B2620',
           borderRadius: '14px',

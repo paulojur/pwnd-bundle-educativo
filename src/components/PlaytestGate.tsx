@@ -298,6 +298,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
 
       {/* Discret top security badge */}
       <div
+        className="playtest-corner-badge"
         style={{
           position: 'fixed',
           bottom: '8px',
