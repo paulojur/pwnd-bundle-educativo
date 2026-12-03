@@ -12,6 +12,7 @@ import { PlayerAidModal } from './PlayerAidModal';
 import { ProgramSelectorModal } from './ProgramSelectorModal';
 import { ObserverMetricsModal, DeckPeekModal, computeMatchHighlights } from './ObserverMetricsModal';
 import { MobileGameLayout } from './MobileGameLayout';
+import { RoomChatWidget } from './RoomChatWidget';
 import { useIsMobile } from '../utils/useIsMobile';
 import { ARCHETYPES, PROGRAM_CARDS, ProgramCard } from '../data/cardsData';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -1422,7 +1423,7 @@ const BoardGameContent: React.FC = () => {
                     }}
                   >
                     {language === 'en'
-                      ? '✓ Evaluation sent & saved to Supabase! Thank you for helping shape the physical edition of PWNED!'
+                      ? '✓ Evaluation sent & saved to Firebase! Thank you for helping shape the physical edition of PWNED!'
                       : '✓ Avaliação enviada e gravada no banco com sucesso! Muito obrigado por ajudar a construir a edição física do PWNED!'}
                   </div>
                 ) : (
@@ -1661,6 +1662,9 @@ const BoardGameContent: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* CHAT AO VIVO ENTRE JOGADORES (VISÍVEL APENAS EM SALA ONLINE) */}
+      <RoomChatWidget />
     </div>
   );
 };

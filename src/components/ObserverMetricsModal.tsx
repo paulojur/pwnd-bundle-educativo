@@ -186,7 +186,7 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
     const { data, error } = await supabaseSync.getMatchLogs(30);
     setCloudLogsLoading(false);
     if (error) {
-      setDbSaveError(typeof error === 'string' ? error : error?.message || 'Erro ao buscar logs do Supabase.');
+      setDbSaveError(typeof error === 'string' ? error : error?.message || 'Erro ao buscar logs do Firebase.');
     } else if (Array.isArray(data)) {
       setCloudLogs(data);
     }
@@ -323,7 +323,7 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
       setDbSaveStatus('error');
       const errMsg = typeof result.error === 'string'
         ? result.error
-        : result.error?.message || 'Falha ao salvar. Verifique se a tabela match_logs foi criada no Supabase.';
+        : result.error?.message || 'Falha ao salvar no Firebase (log guardado na fila offline para reenvio automático).';
       setDbSaveError(errMsg);
       setTimeout(() => setDbSaveStatus('idle'), 7000);
     }
@@ -696,13 +696,13 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
                 alignItems: 'center',
                 gap: '5px'
               }}
-              title={language === 'en' ? 'Save this full log directly to Supabase for remote query' : 'Gravar este log completo diretamente no Supabase para consulta remota'}
+              title={language === 'en' ? 'Save this full log directly to Firebase for remote query' : 'Gravar este log completo diretamente no Firebase para consulta remota'}
             >
               <CloudUpload size={14} />
               {dbSaveStatus === 'saving'
                 ? (language === 'en' ? 'Saving...' : 'Gravando...')
                 : dbSaveStatus === 'success'
-                ? (language === 'en' ? 'Saved to Supabase! ✓' : 'Salvo no Supabase! ✓')
+                ? (language === 'en' ? 'Saved to Firebase! ✓' : 'Salvo no Firebase! ✓')
                 : dbSaveStatus === 'error'
                 ? (language === 'en' ? 'Save Error ⚠️' : 'Erro ao Salvar ⚠️')
                 : (language === 'en' ? 'Save to DB ☁️' : 'Gravar no Banco ☁️')}
@@ -724,7 +724,7 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
                 alignItems: 'center',
                 gap: '5px'
               }}
-              title={language === 'en' ? 'Fetch and download full match logs stored in Supabase (no 8KB UI truncation)' : 'Consultar e baixar logs completos (100% dos eventos) gravados no Supabase sem o corte visual do Table Editor'}
+              title={language === 'en' ? 'Fetch and download full match logs stored in Firebase' : 'Consultar e baixar logs completos (100% dos eventos) gravados no Firebase'}
             >
               <Database size={14} />
               {language === 'en' ? 'Cloud History ☁️' : 'Histórico do Banco ☁️'}
@@ -754,14 +754,14 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
 
         {dbSaveError && (
           <div style={{ background: '#FEE2E2', borderBottom: '1px solid #DC2626', padding: '8px 20px', fontSize: '11px', color: '#991B1B', fontFamily: 'monospace' }}>
-            ⚠️ <strong>{language === 'en' ? 'Supabase Notice:' : 'Aviso Supabase:'}</strong> {dbSaveError}
+            ⚠️ <strong>{language === 'en' ? 'Firebase Notice:' : 'Aviso Firebase:'}</strong> {dbSaveError}
           </div>
         )}
 
         {/* BODY SCROLLABLE */}
         <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '18px' }}>
 
-          {/* PAINEL DE HISTÓRICO DO SUPABASE (BAIXA 100% DOS EVENTOS SEM O CORTE DE 8KB DO TABLE EDITOR) */}
+          {/* PAINEL DE HISTÓRICO DO FIREBASE */}
           {showCloudHistory && (
             <div
               style={{
@@ -777,13 +777,13 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: '900', color: '#38BDF8' }}>
                     {language === 'en'
-                      ? '☁️ SAVED MATCHES IN SUPABASE (FULL LOGS VIA API)'
-                      : '☁️ PARTIDAS GRAVADAS NO SUPABASE (DOWNLOAD INTEGRAL VIA API)'}
+                      ? '☁️ SAVED MATCHES IN FIREBASE (FULL LOGS)'
+                      : '☁️ PARTIDAS GRAVADAS NO FIREBASE (DOWNLOAD INTEGRAL)'}
                   </div>
                   <div style={{ fontSize: '10.5px', color: '#94A3B8', marginTop: '2px' }}>
                     {language === 'en'
-                      ? 'Note: Supabase Table Editor web UI truncates text cells at ~8 KB (~40 events). Downloading here fetches 100% of events from JSONB/API.'
-                      : 'Nota: O Table Editor web do Supabase corta células de texto em ~8 KB (~40 eventos). Baixando por aqui você obtém 100% dos eventos gravados.'}
+                      ? 'All match telemetry, feedback, and full chronological audit logs stored permanently in Firebase RTDB.'
+                      : 'Telemetria, avaliações e histórico cronológico completo das partidas gravados permanentemente no Firebase RTDB.'}
                   </div>
                 </div>
                 <button
@@ -811,7 +811,7 @@ export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOp
 
               {cloudLogsLoading ? (
                 <div style={{ padding: '16px', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
-                  {language === 'en' ? 'Loading match logs from Supabase...' : 'Buscando partidas gravadas no Supabase...'}
+                  {language === 'en' ? 'Loading match logs from Firebase...' : 'Buscando partidas gravadas no Firebase...'}
                 </div>
               ) : cloudLogs.length === 0 ? (
                 <div style={{ padding: '16px', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>

@@ -220,7 +220,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#00ff66', fontSize: '11px', fontFamily: 'monospace', fontWeight: 'bold' }}>
             <span style={{ fontSize: '14px' }}>🟢</span> {language === 'en' ? 'Realtime Server Active & Connected' : 'Servidor Realtime Ativo & Conectado'}
           </div>
-          <span style={{ fontSize: '10px', color: '#9ca3af', fontFamily: 'monospace' }}>Supabase Broadcast & Presence</span>
+          <span style={{ fontSize: '10px', color: '#9ca3af', fontFamily: 'monospace' }}>Firebase Realtime Database</span>
         </div>
 
         {/* Banner de Mesa Ativa / Opção de Encerrar ou Sair */}

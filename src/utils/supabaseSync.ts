@@ -1,9 +1,28 @@
 /**
- * PWND! Bug Bounty Chaos — Supabase Realtime Multiplayer Sync
- * Sincronização em tempo real via Supabase Realtime Broadcast & Presence.
- * Fallback transparente para BroadcastChannel quando credenciais não estiverem definidas.
+ * PWNED! Bug Bounty Chaos — Firebase Realtime Database Multiplayer, Chat & Telemetry Sync
+ * Substitui Supabase sem pausa por inatividade (Plano Spark gratuito).
+ * - Salas Online (Broadcast + Presence com onDisconnect nativo)
+ * - Chat em tempo real por sala (rooms/{code}/chat)
+ * - Telemetria/Logs de Playtest (match_logs/{matchId}) com fila offline em localStorage
+ * - Fallback transparente via BroadcastChannel para testes locais offline
  */
-import { createClient, SupabaseClient, RealtimeChannel } from '@supabase/supabase-js';
+import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
+import {
+  getDatabase,
+  Database,
+  ref,
+  set,
+  push,
+  get,
+  remove,
+  onValue,
+  onChildAdded,
+  onDisconnect,
+  query,
+  orderByChild,
+  limitToLast,
+  Unsubscribe
+} from 'firebase/database';
 
 export interface RoomMessage {
   roomCode: string;
@@ -14,87 +33,106 @@ export interface RoomMessage {
   timestamp: number;
 }
 
-export type RoomCallback = (msg: RoomMessage) => void;
+export interface ChatMessage {
+  id: string;
+  roomCode: string;
+  senderId: string;
+  senderName: string;
+  senderColor?: string;
+  text: string;
+  timestamp: number;
+}
 
-class SupabaseSyncManager {
-  private client: SupabaseClient | null = null;
-  private channel: RealtimeChannel | null = null;
+export type RoomCallback = (msg: RoomMessage) => void;
+export type ChatCallback = (messages: ChatMessage[]) => void;
+
+const PENDING_LOGS_KEY = 'pwnd_pending_match_logs_v1';
+const MAX_PENDING_LOGS = 10;
+
+// Firebase RTDB não aceita valores `undefined` em nenhum nível do objeto
+const stripUndefined = <T,>(obj: T): T => {
+  try {
+    return JSON.parse(JSON.stringify(obj));
+  } catch {
+    return obj;
+  }
+};
+
+class FirebaseSyncManager {
+  private app: FirebaseApp | null = null;
+  private db: Database | null = null;
   private fallbackChannel: BroadcastChannel | null = null;
+
   private roomCode: string | null = null;
   private playerId: string = 'player-1';
   private playerName: string = 'Jogador 1';
+  private joinedAt: number = 0;
+
   private listeners: RoomCallback[] = [];
   private presenceUsers: Record<string, any> = {};
   private presenceListeners: ((presence: Record<string, any>) => void)[] = [];
-  private isSubscribed: boolean = false;
+  private chatMessages: ChatMessage[] = [];
+  private chatListeners: ChatCallback[] = [];
+
+  private seenEventKeys: Set<string> = new Set();
+  private unsubEvents: Unsubscribe | null = null;
+  private unsubPresence: Unsubscribe | null = null;
+  private unsubChat: Unsubscribe | null = null;
+  private myPresencePath: string | null = null;
+  private isFlushingPending: boolean = false;
 
   constructor() {
     this.initClient();
-    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-      this.fallbackChannel = new BroadcastChannel('pwnd_v14_multiplayer_sync');
-      this.fallbackChannel.onmessage = (e) => {
-        if (!this.client && e.data) {
-          this.handleIncoming(e.data);
-        }
-      };
-    }
-  }
 
-  public initClient(customUrl?: string, customKey?: string) {
-    const metaEnv = (import.meta as any).env || {};
-    const defaultUrl = 'https://cpaayfbkpwotqniwkzsl.supabase.co';
-    const defaultKey = 'sb_publishable_KnmKMS90UzS8MTMcx3uERQ_TjmFq_q_';
-
-    const url = customUrl || metaEnv.VITE_SUPABASE_URL || localStorage.getItem('pwnd_supabase_url') || defaultUrl;
-    const key = customKey || metaEnv.VITE_SUPABASE_ANON_KEY || localStorage.getItem('pwnd_supabase_anon_key') || defaultKey;
-
-    if (url && key) {
-      try {
-        this.client = createClient(url, key, {
-          realtime: {
-            params: {
-              eventsPerSecond: 20
+    if (typeof window !== 'undefined') {
+      if ('BroadcastChannel' in window) {
+        this.fallbackChannel = new BroadcastChannel('pwnd_v14_multiplayer_sync');
+        this.fallbackChannel.onmessage = (e) => {
+          if (!this.db && e.data) {
+            if (e.data.__type === 'CHAT' && e.data.message) {
+              this.appendLocalChat(e.data.message as ChatMessage);
+            } else {
+              this.handleIncoming(e.data as RoomMessage);
             }
           }
-        });
-        console.log('[PWND Supabase] Cliente inicializado com sucesso.');
-      } catch (err) {
-        console.error('[PWND Supabase] Erro ao instanciar cliente:', err);
-        this.client = null;
+        };
       }
-    } else {
-      this.client = null;
+
+      // Tenta reenviar logs que falharam offline assim que a página abre ou a conexão retorna
+      window.addEventListener('online', () => {
+        this.flushPendingMatchLogs().catch(() => {});
+      });
+      setTimeout(() => {
+        this.flushPendingMatchLogs().catch(() => {});
+      }, 2500);
     }
   }
 
-  public setCustomCredentials(url: string, key: string): boolean {
-    if (!url || !key) return false;
+  public initClient() {
+    const metaEnv = (import.meta as any).env || {};
+    const firebaseConfig = {
+      apiKey: metaEnv.VITE_FIREBASE_API_KEY || 'AIzaSyB8VYDw_Fog6hqi0ipEzauewbFjElsR-gk',
+      authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN || 'pwned-7431e.firebaseapp.com',
+      databaseURL: metaEnv.VITE_FIREBASE_DATABASE_URL || 'https://pwned-7431e-default-rtdb.firebaseio.com',
+      projectId: metaEnv.VITE_FIREBASE_PROJECT_ID || 'pwned-7431e',
+      storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || 'pwned-7431e.firebasestorage.app',
+      messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || '363904989813',
+      appId: metaEnv.VITE_FIREBASE_APP_ID || '1:363904989813:web:ab34264e402d69581d963c'
+    };
+
     try {
-      localStorage.setItem('pwnd_supabase_url', url.trim());
-      localStorage.setItem('pwnd_supabase_anon_key', key.trim());
-      this.initClient(url.trim(), key.trim());
-      if (this.roomCode) {
-        this.joinRoom(this.roomCode, this.playerId, this.playerName);
-      }
-      return true;
+      const existing = getApps();
+      this.app = existing.length > 0 ? existing[0] : initializeApp(firebaseConfig);
+      this.db = getDatabase(this.app);
+      console.log('[PWNED Firebase] Realtime Database conectado (pwned-7431e).');
     } catch (err) {
-      console.error('[PWND Supabase] Erro ao salvar credenciais:', err);
-      return false;
+      console.error('[PWNED Firebase] Erro ao inicializar Firebase:', err);
+      this.db = null;
     }
-  }
-
-  public clearCredentials() {
-    localStorage.removeItem('pwnd_supabase_url');
-    localStorage.removeItem('pwnd_supabase_anon_key');
-    if (this.channel) {
-      this.channel.unsubscribe();
-      this.channel = null;
-    }
-    this.client = null;
   }
 
   public isSupabaseConfigured(): boolean {
-    return !!this.client;
+    return !!this.db;
   }
 
   public getRoomCode(): string | null {
@@ -117,109 +155,220 @@ class SupabaseSyncManager {
     };
   }
 
+  public onChatMessages(cb: ChatCallback) {
+    this.chatListeners.push(cb);
+    cb(this.chatMessages);
+    return () => {
+      this.chatListeners = this.chatListeners.filter(l => l !== cb);
+    };
+  }
+
+  private emitPresence(next: Record<string, any>) {
+    this.presenceUsers = next;
+    this.presenceListeners.forEach(cb => {
+      try { cb(next); } catch (err) { console.error('[PWNED Firebase] Erro listener presença:', err); }
+    });
+  }
+
+  private emitChat(next: ChatMessage[]) {
+    this.chatMessages = next;
+    this.chatListeners.forEach(cb => {
+      try { cb(next); } catch (err) { console.error('[PWNED Firebase] Erro listener chat:', err); }
+    });
+  }
+
+  private appendLocalChat(msg: ChatMessage) {
+    if (this.roomCode && msg.roomCode !== this.roomCode) return;
+    if (this.chatMessages.some(m => m.id === msg.id)) return;
+    this.emitChat([...this.chatMessages.slice(-49), msg]);
+  }
+
+  private detachRoomListeners() {
+    if (this.unsubEvents) {
+      this.unsubEvents();
+      this.unsubEvents = null;
+    }
+    if (this.unsubPresence) {
+      this.unsubPresence();
+      this.unsubPresence = null;
+    }
+    if (this.unsubChat) {
+      this.unsubChat();
+      this.unsubChat = null;
+    }
+    if (this.db && this.myPresencePath) {
+      remove(ref(this.db, this.myPresencePath)).catch(() => {});
+      this.myPresencePath = null;
+    }
+    this.seenEventKeys.clear();
+  }
+
   public joinRoom(roomCode: string, playerId: string, playerName: string = 'Hacker') {
     const formattedCode = roomCode.toUpperCase().trim();
 
-    // Se já estiver no mesmo canal e mesmo player, não desconecta nem recria
-    if (this.channel && this.roomCode === formattedCode && this.playerId === playerId) {
-      console.log(`[PWND Supabase] Mantendo canal existente na sala ${formattedCode} como ${playerId}.`);
+    // Se já estiver na mesma sala e mesmo assento, apenas atualiza o nome na presença se mudou
+    if (this.roomCode === formattedCode && this.playerId === playerId && this.unsubEvents) {
+      if (playerName && playerName !== this.playerName && this.db && this.myPresencePath) {
+        this.playerName = playerName;
+        set(ref(this.db, this.myPresencePath), stripUndefined({
+          playerId: this.playerId,
+          playerName: this.playerName,
+          onlineAt: new Date().toISOString()
+        })).catch(() => {});
+      }
       return;
     }
+
+    const isSameRoom = this.roomCode === formattedCode;
+    this.detachRoomListeners();
 
     this.roomCode = formattedCode;
     this.playerId = playerId;
     this.playerName = playerName;
-
-    // Se houver canal antigo com outra sala ou role, desconecta
-    if (this.channel) {
-      this.isSubscribed = false;
-      this.channel.unsubscribe();
-      this.channel = null;
+    this.joinedAt = Date.now();
+    if (!isSameRoom) {
+      this.emitChat([]);
     }
 
-    if (this.client) {
-      const channelName = `pwnd_room_${this.roomCode}`;
-      this.channel = this.client.channel(channelName, {
-        config: {
-          broadcast: { self: false },
-          presence: { key: this.playerId }
-        }
+    if (!this.db) {
+      console.log(`[PWNED Fallback] Conectado à sala ${this.roomCode} via BroadcastChannel local.`);
+      return;
+    }
+
+    // 1. Presença em tempo real (com remoção automática na desconexão via onDisconnect)
+    const presencePath = `rooms/${this.roomCode}/presence/${this.playerId}`;
+    this.myPresencePath = presencePath;
+    const myPresRef = ref(this.db, presencePath);
+    const presenceData = stripUndefined({
+      playerId: this.playerId,
+      playerName: this.playerName,
+      onlineAt: new Date().toISOString()
+    });
+
+    onDisconnect(myPresRef).remove().catch(() => {});
+    set(myPresRef, presenceData).catch(err => {
+      console.warn('[PWNED Firebase] Erro ao registrar presença:', err);
+    });
+
+    const roomPresRef = ref(this.db, `rooms/${this.roomCode}/presence`);
+    this.unsubPresence = onValue(roomPresRef, (snapshot) => {
+      const raw = snapshot.val() || {};
+      // Mantém o formato { [playerId]: [{ playerId, playerName, onlineAt }] } compatível com MultiplayerLobbyModal
+      const formatted: Record<string, any[]> = {};
+      Object.entries(raw).forEach(([key, value]) => {
+        if (value) formatted[key] = [value];
       });
+      this.emitPresence(formatted);
+    });
 
-      this.channel
-        .on('broadcast', { event: 'game_action' }, (response) => {
-          if (response && response.payload) {
-            this.handleIncoming(response.payload as RoomMessage);
-          }
-        })
-        .on('presence', { event: 'sync' }, () => {
-          const state = this.channel?.presenceState() || {};
-          this.presenceUsers = state;
-          this.presenceListeners.forEach(cb => {
-            try { cb(state); } catch (err) { console.error('[PWND Supabase] Erro listener presença:', err); }
-          });
-        })
-        .subscribe((status) => {
-          console.log(`[PWND Supabase] Status da sala ${this.roomCode}:`, status);
-          if (status === 'SUBSCRIBED') {
-            this.isSubscribed = true;
-            if (this.channel) {
-              this.channel.track({
-                playerId: this.playerId,
-                playerName: this.playerName,
-                onlineAt: new Date().toISOString()
-              });
-            }
-          } else {
-            this.isSubscribed = false;
-          }
-        });
-    } else {
-      console.log(`[PWND Fallback] Conectado à sala ${this.roomCode} via BroadcastChannel local.`);
-    }
+    // 2. Canal de Eventos / Broadcast da Sala (ignora histórico anterior à entrada)
+    // payload trafega como string JSON (payloadJson) para o RTDB não remover arrays vazios ([]) nem nulls!
+    const eventsQuery = query(ref(this.db, `rooms/${this.roomCode}/events`), limitToLast(25));
+    this.unsubEvents = onChildAdded(eventsQuery, (snapshot) => {
+      const key = snapshot.key;
+      if (key && this.seenEventKeys.has(key)) return;
+      if (key) {
+        this.seenEventKeys.add(key);
+        if (this.seenEventKeys.size > 200) {
+          const first = this.seenEventKeys.values().next().value;
+          if (first) this.seenEventKeys.delete(first);
+        }
+      }
+      const rawMsg = snapshot.val() as (RoomMessage & { payloadJson?: string }) | null;
+      if (!rawMsg || !rawMsg.actionType) return;
+      // Ignora mensagens antigas gravadas antes de este cliente entrar na sala
+      if (typeof rawMsg.timestamp === 'number' && rawMsg.timestamp < this.joinedAt - 1500) {
+        return;
+      }
+      let parsedPayload = rawMsg.payload ?? {};
+      if (typeof rawMsg.payloadJson === 'string') {
+        try {
+          parsedPayload = JSON.parse(rawMsg.payloadJson);
+        } catch {
+          parsedPayload = rawMsg.payload ?? {};
+        }
+      }
+      this.handleIncoming({
+        roomCode: rawMsg.roomCode,
+        senderId: rawMsg.senderId,
+        senderName: rawMsg.senderName,
+        actionType: rawMsg.actionType,
+        payload: parsedPayload,
+        timestamp: rawMsg.timestamp
+      });
+    });
+
+    // 3. Chat em tempo real da sala (últimas 50 mensagens)
+    const chatQuery = query(ref(this.db, `rooms/${this.roomCode}/chat`), limitToLast(50));
+    this.unsubChat = onValue(chatQuery, (snapshot) => {
+      const raw = snapshot.val() || {};
+      const list: ChatMessage[] = Object.entries(raw)
+        .map(([id, val]: [string, any]) => ({
+          id,
+          roomCode: this.roomCode || '',
+          senderId: String(val?.senderId || ''),
+          senderName: String(val?.senderName || 'Jogador'),
+          senderColor: val?.senderColor ? String(val.senderColor) : undefined,
+          text: String(val?.text || ''),
+          timestamp: Number(val?.timestamp) || 0
+        }))
+        .filter(m => m.text.length > 0)
+        .sort((a, b) => a.timestamp - b.timestamp);
+      this.emitChat(list);
+    });
   }
 
   public leaveRoom() {
-    this.isSubscribed = false;
-    if (this.channel) {
-      this.channel.unsubscribe();
-      this.channel = null;
-    }
+    this.detachRoomListeners();
     this.roomCode = null;
-    this.presenceUsers = {};
-    this.presenceListeners.forEach(cb => {
-      try { cb({}); } catch (e) {}
-    });
+    this.emitPresence({});
+    this.emitChat([]);
   }
 
   public async broadcastAsync(actionType: string, payload: any): Promise<void> {
     if (!this.roomCode) return;
 
-    const message: RoomMessage = {
+    const message: RoomMessage = stripUndefined({
       roomCode: this.roomCode,
       senderId: this.playerId,
       senderName: this.playerName,
       actionType,
-      payload,
+      payload: payload ?? {},
       timestamp: Date.now()
-    };
+    });
 
-    // Sempre envia também no fallback para suportar abas locais mesmo se Supabase falhar
+    // Fallback local para abas offline
     if (this.fallbackChannel) {
       try {
         this.fallbackChannel.postMessage(message);
-      } catch (err) {}
+      } catch {}
     }
 
-    if (this.channel && this.client && this.isSubscribed) {
+    if (this.db) {
+      const currentRoom = this.roomCode;
       try {
-        await this.channel.send({
-          type: 'broadcast',
-          event: 'game_action',
-          payload: message
+        const eventsRef = ref(this.db, `rooms/${currentRoom}/events`);
+        // Serializa payload como string JSON para preservar 100% de arrays vazios ([]) e nulls no Firebase RTDB
+        const wireEnvelope = stripUndefined({
+          roomCode: message.roomCode,
+          senderId: message.senderId,
+          senderName: message.senderName,
+          actionType: message.actionType,
+          payloadJson: JSON.stringify(message.payload ?? {}),
+          timestamp: message.timestamp
         });
+        await push(eventsRef, wireEnvelope);
+
+        // Quando o Host encerra a sala, limpa os dados temporários da sala após propagar ROOM_CLOSED
+        if (actionType === 'ROOM_CLOSED') {
+          setTimeout(() => {
+            if (this.db) {
+              remove(ref(this.db, `rooms/${currentRoom}`)).catch(() => {});
+            }
+          }, 1200);
+        }
       } catch (err) {
-        console.warn('[PWND Supabase] Falha ao enviar broadcast:', err);
+        console.warn('[PWNED Firebase] Falha ao enviar broadcast:', err);
       }
     }
   }
@@ -228,11 +377,111 @@ class SupabaseSyncManager {
     this.broadcastAsync(actionType, payload).catch(() => {});
   }
 
+  public async sendChatMessage(
+    text: string,
+    senderName?: string,
+    senderColor?: string
+  ): Promise<boolean> {
+    if (!this.roomCode) return false;
+    const cleanText = text.trim().slice(0, 200);
+    if (!cleanText) return false;
+
+    const now = Date.now();
+    const resolvedName = (senderName || this.playerName || this.playerId).trim();
+    const msgPayload = stripUndefined({
+      roomCode: this.roomCode,
+      senderId: this.playerId,
+      senderName: resolvedName,
+      senderColor: senderColor || '#16A34A',
+      text: cleanText,
+      timestamp: now
+    });
+
+    if (!this.db) {
+      const localMsg: ChatMessage = {
+        id: `local-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        ...msgPayload
+      };
+      this.appendLocalChat(localMsg);
+      if (this.fallbackChannel) {
+        try {
+          this.fallbackChannel.postMessage({ __type: 'CHAT', message: localMsg });
+        } catch {}
+      }
+      return true;
+    }
+
+    try {
+      const chatRef = ref(this.db, `rooms/${this.roomCode}/chat`);
+      await push(chatRef, msgPayload);
+      return true;
+    } catch (err) {
+      console.warn('[PWNED Firebase] Erro ao enviar mensagem de chat:', err);
+      return false;
+    }
+  }
+
   public subscribe(callback: RoomCallback) {
     this.listeners.push(callback);
     return () => {
       this.listeners = this.listeners.filter(cb => cb !== callback);
     };
+  }
+
+  // ── Fila offline em localStorage para nunca perder telemetria de playtest ──
+  private queuePendingLog(docId: string, row: Record<string, any>) {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(PENDING_LOGS_KEY);
+      const list: { docId: string; row: Record<string, any> }[] = raw ? JSON.parse(raw) : [];
+      const filtered = list.filter(item => item && item.docId !== docId);
+      filtered.push({ docId, row });
+      const capped = filtered.slice(-MAX_PENDING_LOGS);
+      localStorage.setItem(PENDING_LOGS_KEY, JSON.stringify(capped));
+    } catch {}
+  }
+
+  private removePendingLog(docId: string) {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(PENDING_LOGS_KEY);
+      if (!raw) return;
+      const list: { docId: string; row: Record<string, any> }[] = JSON.parse(raw);
+      const next = list.filter(item => item && item.docId !== docId);
+      if (next.length === 0) localStorage.removeItem(PENDING_LOGS_KEY);
+      else localStorage.setItem(PENDING_LOGS_KEY, JSON.stringify(next));
+    } catch {}
+  }
+
+  public async flushPendingMatchLogs(): Promise<number> {
+    if (!this.db || this.isFlushingPending || typeof window === 'undefined') return 0;
+    this.isFlushingPending = true;
+    let flushed = 0;
+    try {
+      const raw = localStorage.getItem(PENDING_LOGS_KEY);
+      if (!raw) return 0;
+      const list: { docId: string; row: Record<string, any> }[] = JSON.parse(raw);
+      if (!Array.isArray(list) || list.length === 0) return 0;
+
+      const remaining: { docId: string; row: Record<string, any> }[] = [];
+      for (const item of list) {
+        if (!item?.docId || !item?.row) continue;
+        try {
+          await set(ref(this.db, `match_logs/${item.docId}`), stripUndefined(item.row));
+          flushed++;
+        } catch {
+          remaining.push(item);
+        }
+      }
+      if (remaining.length === 0) localStorage.removeItem(PENDING_LOGS_KEY);
+      else localStorage.setItem(PENDING_LOGS_KEY, JSON.stringify(remaining));
+      if (flushed > 0) {
+        console.log(`[PWNED Firebase] ${flushed} log(s) pendente(s) reenviado(s) da fila offline!`);
+      }
+    } catch {} finally {
+      this.isFlushingPending = false;
+    }
+    return flushed;
   }
 
   public async saveMatchLog(payload: {
@@ -247,84 +496,77 @@ class SupabaseSyncManager {
     auditLogs: any[];
     markdownReport?: string;
   }): Promise<{ success: boolean; error?: any; data?: any }> {
-    if (!this.client) {
-      console.warn('[PWND Supabase] Cliente Supabase não configurado para salvar log.');
-      return { success: false, error: 'Cliente Supabase não configurado.' };
+    const sanitizedLogs = (payload.auditLogs || []).map(entry => ({
+      id: String(entry.id || ''),
+      timestamp: String(entry.timestamp || ''),
+      round: Number(entry.round) || 1,
+      playerId: entry.playerId ? String(entry.playerId) : null,
+      playerName: entry.playerName ? String(entry.playerName) : null,
+      archetypeName: entry.archetypeName ? String(entry.archetypeName) : null,
+      category: String(entry.category || 'TURN'),
+      title: String(entry.title || ''),
+      details: String(entry.details || ''),
+      status: String(entry.status || 'EXECUTED')
+    }));
+
+    const docId = (payload.matchId || `match-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+      .replace(/[.#$\[\]\/]/g, '_');
+
+    const row: Record<string, any> = stripUndefined({
+      id: docId,
+      room_code: payload.roomCode || 'SOLO_LOCAL',
+      game_mode: payload.gameMode || 'hotseat',
+      player_count: payload.playerCount,
+      round: payload.round,
+      winner: payload.winner || 'Em andamento',
+      metrics: payload.metrics || {},
+      audit_logs: sanitizedLogs,
+      markdown_report: payload.markdownReport || '',
+      created_at: new Date().toISOString()
+    });
+
+    if (!this.db) {
+      this.queuePendingLog(docId, row);
+      return { success: false, error: 'Firebase offline — log salvo na fila local para reenvio automático.' };
     }
 
     try {
-      // Sanitiza os audit logs de forma compacta (garantindo que strings sejam limpas de caracteres nulos ou excessivos)
-      const sanitizedLogs = (payload.auditLogs || []).map(entry => ({
-        id: String(entry.id || ''),
-        timestamp: String(entry.timestamp || ''),
-        round: Number(entry.round) || 1,
-        playerId: entry.playerId ? String(entry.playerId) : undefined,
-        playerName: entry.playerName ? String(entry.playerName) : undefined,
-        archetypeName: entry.archetypeName ? String(entry.archetypeName) : undefined,
-        category: String(entry.category || 'TURN'),
-        title: String(entry.title || ''),
-        details: String(entry.details || ''),
-        status: String(entry.status || 'EXECUTED')
-      }));
-
-      const row: Record<string, any> = {
-        room_code: payload.roomCode || 'SOLO_LOCAL',
-        player_count: payload.playerCount,
-        round: payload.round,
-        winner: payload.winner || 'Em andamento',
-        metrics: payload.metrics || {},
-        audit_logs: sanitizedLogs,
-        markdown_report: payload.markdownReport || '',
-        created_at: new Date().toISOString()
-      };
-
-      if (payload.matchId) {
-        const upsertRow = { id: payload.matchId, ...row };
-        const { data: upData, error: upError } = await this.client
-          .from('match_logs')
-          .upsert([upsertRow], { onConflict: 'id' });
-
-        if (!upError) {
-          console.log(`[PWND Supabase] Log da partida atualizado/gravado com sucesso via upsert! (${sanitizedLogs.length} eventos, Rodada ${payload.round}, Vencedor: ${payload.winner || 'Em andamento'})`);
-          return { success: true, data: upData };
-        }
-
-        // Se for apenas checkpoint intermediário de rodada e o banco não tiver policy de UPDATE,
-        // NÃO faz insert com novo ID para não picotar a partida em dezenas de linhas.
-        if (payload.isCheckpoint) {
-          console.warn('[PWND Supabase] Checkpoint intermediário ignorado (adicione policy FOR UPDATE na tabela match_logs para habilitar atualização por rodada na mesma linha):', upError.message);
-          return { success: false, error: upError };
-        }
-
-        console.warn('[PWND Supabase] Upsert recusado no salvamento final (provável falta de policy UPDATE no RLS), realizando insert final único:', upError.message);
-      }
-
-      const { data, error } = await this.client
-        .from('match_logs')
-        .insert([row]);
-
-      if (error) {
-        console.warn('[PWND Supabase] Falha ao persistir na tabela match_logs:', error);
-        return { success: false, error };
-      }
-
-      console.log(`[PWND Supabase] Log da partida gravado com sucesso! (${sanitizedLogs.length} eventos, Rodada ${payload.round}, Vencedor: ${payload.winner || 'Em andamento'})`);
-      return { success: true, data };
+      await set(ref(this.db, `match_logs/${docId}`), row);
+      this.removePendingLog(docId);
+      console.log(`[PWNED Firebase] Log gravado com sucesso (${sanitizedLogs.length} eventos, Rodada ${payload.round}, Vencedor: ${payload.winner || 'Em andamento'}).`);
+      // Aproveita a conexão ativa para esvaziar qualquer pendência anterior
+      this.flushPendingMatchLogs().catch(() => {});
+      return { success: true, data: row };
     } catch (err: any) {
-      console.warn('[PWND Supabase] Exceção ao gravar log da partida:', err);
+      console.warn('[PWNED Firebase] Falha ao gravar match_log (enfileirado localmente):', err);
+      this.queuePendingLog(docId, row);
       return { success: false, error: err };
     }
   }
 
   public async getMatchLogs(limit: number = 25): Promise<{ data: any[] | null; error: any }> {
-    if (!this.client) return { data: null, error: 'Cliente Supabase não configurado.' };
+    if (!this.db) return { data: null, error: 'Firebase não conectado.' };
     try {
-      const { data, error } = await this.client
-        .from('match_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(limit);
-      return { data, error };
+      await this.flushPendingMatchLogs().catch(() => {});
+      const logsQuery = query(
+        ref(this.db, 'match_logs'),
+        orderByChild('created_at'),
+        limitToLast(limit)
+      );
+      const snapshot = await get(logsQuery);
+      const raw = snapshot.val();
+      if (!raw) return { data: [], error: null };
+
+      const list = Object.entries(raw)
+        .map(([id, val]: [string, any]) => ({
+          id,
+          ...(val || {}),
+          audit_logs: Array.isArray(val?.audit_logs) ? val.audit_logs : [],
+          metrics: val?.metrics || {}
+        }))
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+
+      return { data: list, error: null };
     } catch (err: any) {
       return { data: null, error: err };
     }
@@ -337,10 +579,10 @@ class SupabaseSyncManager {
       try {
         cb(msg);
       } catch (err) {
-        console.error('[PWND Room] Erro no listener de mensagem:', err);
+        console.error('[PWNED Room] Erro no listener de mensagem:', err);
       }
     });
   }
 }
 
-export const supabaseSync = new SupabaseSyncManager();
+export const supabaseSync = new FirebaseSyncManager();

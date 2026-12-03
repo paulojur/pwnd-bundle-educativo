@@ -751,14 +751,14 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   const isMyTurn = myRole === activePlayerRole;
 
   // Helpers para Tools e Limite Dinâmico de Mão
-  const countPlayerTool = (p: PlayerState, toolCode: string) =>
-    p.activeTools.filter(t => (t.toolId || t.canonicalId || t.id).startsWith(toolCode)).length;
+  const countPlayerTool = (p: PlayerState | undefined, toolCode: string) =>
+    (p?.activeTools || []).filter(t => (t.toolId || t.canonicalId || t.id).startsWith(toolCode)).length;
 
-  const getPlayerMaxHandSize = (p: PlayerState) =>
-    (p.archetype?.maxHandSize || 6) + countPlayerTool(p, 'T-01');
+  const getPlayerMaxHandSize = (p: PlayerState | undefined) =>
+    (p?.archetype?.maxHandSize || 6) + countPlayerTool(p, 'T-01');
 
   const dynamicMaxHandSize = getPlayerMaxHandSize(currentPlayer);
-  const needsDiscard = currentPlayer.hand.length > dynamicMaxHandSize;
+  const needsDiscard = (currentPlayer?.hand || []).length > dynamicMaxHandSize;
   const freeToolInstallAvailable = Boolean(currentPlayer.statusEffects?.freeToolInstallReady);
 
   const isProvaOob = (card: CardV2) => {
@@ -1451,6 +1451,24 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
     }
 
+    const normalizeRemotePlayers = (rawPlayers: Record<PlayerRoleId, PlayerState>) => {
+      const normalized = { ...rawPlayers } as Record<PlayerRoleId, PlayerState>;
+      (Object.keys(normalized) as PlayerRoleId[]).forEach(roleKey => {
+        const p = normalized[roleKey];
+        if (!p) return;
+        normalized[roleKey] = {
+          ...p,
+          hand: Array.isArray(p.hand) ? p.hand : [],
+          activeTools: Array.isArray(p.activeTools) ? p.activeTools : [],
+          activeProgram: p.activeProgram ?? null,
+          safeguardSlot: p.safeguardSlot ?? null,
+          cveProtection: p.cveProtection ?? null,
+          statusEffects: p.statusEffects || {}
+        };
+      });
+      return normalized;
+    };
+
     const applyRemoteDecksAndLogs = (payload: any) => {
       if (!payload) return;
       if (typeof payload.matchId === 'string' && payload.matchId) {
@@ -1518,9 +1536,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         const myCurrentRole = latestStateRef.current.myRole;
         if (msg.payload.activePlayerRole) setActivePlayerRole(msg.payload.activePlayerRole);
         if (msg.payload.currentTurn) setCurrentTurn(msg.payload.currentTurn);
-        if (msg.payload.players) setPlayers(msg.payload.players);
-        if (msg.payload.deployedExploits) setDeployedExploits(msg.payload.deployedExploits);
-        if (msg.payload.programMarket) setProgramMarket(msg.payload.programMarket);
+        if (msg.payload.players) setPlayers(normalizeRemotePlayers(msg.payload.players));
+        if (Array.isArray(msg.payload.deployedExploits)) setDeployedExploits(msg.payload.deployedExploits);
+        if (Array.isArray(msg.payload.programMarket)) setProgramMarket(msg.payload.programMarket);
         if (typeof msg.payload.playerCount === 'number') setPlayerCountRaw(msg.payload.playerCount);
         applyRemoteDecksAndLogs(msg.payload);
         setPendingToolInstall(null);
@@ -1540,9 +1558,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           });
         }
       } else if (msg.actionType === 'STATE_SYNC') {
-        if (msg.payload.deployedExploits) setDeployedExploits(msg.payload.deployedExploits);
-        if (msg.payload.programMarket) setProgramMarket(msg.payload.programMarket);
-        if (msg.payload.players) setPlayers(msg.payload.players);
+        if (Array.isArray(msg.payload.deployedExploits)) setDeployedExploits(msg.payload.deployedExploits);
+        if (Array.isArray(msg.payload.programMarket)) setProgramMarket(msg.payload.programMarket);
+        if (msg.payload.players) setPlayers(normalizeRemotePlayers(msg.payload.players));
         if (msg.payload.activePlayerRole) setActivePlayerRole(msg.payload.activePlayerRole);
         if (msg.payload.currentTurn) setCurrentTurn(msg.payload.currentTurn);
         if (typeof msg.payload.playerCount === 'number') setPlayerCountRaw(msg.payload.playerCount);
@@ -1593,9 +1611,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           });
         }
       } else if (msg.actionType === 'GAME_OVER') {
-        if (msg.payload.players) setPlayers(msg.payload.players);
-        if (msg.payload.deployedExploits) setDeployedExploits(msg.payload.deployedExploits);
-        if (msg.payload.programMarket) setProgramMarket(msg.payload.programMarket);
+        if (msg.payload.players) setPlayers(normalizeRemotePlayers(msg.payload.players));
+        if (Array.isArray(msg.payload.deployedExploits)) setDeployedExploits(msg.payload.deployedExploits);
+        if (Array.isArray(msg.payload.programMarket)) setProgramMarket(msg.payload.programMarket);
         if (msg.payload.currentTurn) setCurrentTurn(msg.payload.currentTurn);
         if (msg.payload.winner) setGameWinner(msg.payload.winner);
         applyRemoteDecksAndLogs(msg.payload);
@@ -1666,7 +1684,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         const fresh = createInitialGameState(count, customNicknamesRef.current);
-        const incomingPlayers = msg.payload.players || fresh.playersInitial;
+        const incomingPlayers = normalizeRemotePlayers(msg.payload.players || fresh.playersInitial);
         
         // Garante que o próprio jogador nunca regrida para 'Jogador X'
         if (myStoredNick && incomingPlayers[myCurrRole]) {
