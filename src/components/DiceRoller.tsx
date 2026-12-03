@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getLocalizedPatchSpeed } from '../i18n/cardTranslations';
-import { ShieldCheck, ShieldAlert, Dices, RefreshCw } from 'lucide-react';
+import { ShieldCheck, ShieldAlert, Dices, RefreshCw, X } from 'lucide-react';
 import { soundFx } from '../utils/audio';
 import { getPatchThreshold } from '../utils/gameRulesV14';
 
@@ -11,12 +11,16 @@ interface DiceRollerProps {
   isNoisy: boolean;
   diceRollReason?: 'report' | 'endTurn' | 'manualTest';
   playerReputationTokens?: number;
+  playerAlertTokens?: number;
   hasBypass?: boolean;
+  bypassBlockedByEvent?: boolean;
   exploitsAtRisk?: { name: string; vulnClass?: string; points: number }[];
   programBonusAtRisk?: number;
+  payoutModifiersAtRisk?: { label: string; delta: number }[];
   onUseReputationReroll?: () => void;
-  onDefusePatch?: () => void;
-  onAcceptPatch?: () => void;
+  onDefusePatch?: (rollMeta?: { evaluatedSum: number; threshold: number }) => void;
+  onAcceptPatch?: (rollMeta?: { evaluatedSum: number; threshold: number }) => void;
+  onCloseSimulator?: () => void;
   onRollComplete: (result: {
     diceValues: number[];
     discardedDie?: number;
@@ -32,32 +36,57 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
   isNoisy,
   diceRollReason = 'report',
   playerReputationTokens = 0,
+  playerAlertTokens = 0,
   hasBypass = false,
+  bypassBlockedByEvent = false,
   exploitsAtRisk = [],
   programBonusAtRisk = 0,
+  payoutModifiersAtRisk = [],
   onUseReputationReroll,
   onDefusePatch,
   onAcceptPatch,
+  onCloseSimulator,
   onRollComplete
 }) => {
-  const { language, t } = useLanguage();
+  const { language } = useLanguage();
+  const isManualTest = diceRollReason === 'manualTest';
+  const [simNoisy, setSimNoisy] = useState<boolean>(isNoisy);
+  const effectiveIsNoisy = isManualTest ? simNoisy : isNoisy;
   const [rolling, setRolling] = useState<boolean>(false);
-  const [dice, setDice] = useState<number[]>(isNoisy ? [1, 1] : [1, 1, 1]);
+  const [dice, setDice] = useState<number[]>(effectiveIsNoisy ? [1, 1] : [1, 1, 1]);
   const [rolled, setRolled] = useState<boolean>(false);
   const [passed, setPassed] = useState<boolean | null>(null);
   const [discardedIndex, setDiscardedIndex] = useState<number | null>(null);
   const [evaluatedSum, setEvaluatedSum] = useState<number>(0);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, []);
 
   const threshold = getPatchThreshold(patchSpeed);
 
+  const switchSimulatorMode = (nextNoisy: boolean) => {
+    if (rolling) return;
+    soundFx.playClick();
+    setSimNoisy(nextNoisy);
+    setDice(nextNoisy ? [1, 1] : [1, 1, 1]);
+    setRolled(false);
+    setPassed(null);
+    setDiscardedIndex(null);
+  };
+
   const rollAllDice = () => {
+    if (intervalRef.current) clearInterval(intervalRef.current);
     soundFx.playClick();
     setRolling(true);
     setRolled(false);
 
     let count = 0;
-    const interval = setInterval(() => {
-      if (isNoisy) {
+    intervalRef.current = setInterval(() => {
+      if (effectiveIsNoisy) {
         setDice([
           Math.floor(Math.random() * 6) + 1,
           Math.floor(Math.random() * 6) + 1
@@ -72,14 +101,17 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
       count++;
 
       if (count > 10) {
-        clearInterval(interval);
+        if (intervalRef.current) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
         finalizeRoll();
       }
     }, 70);
   };
 
   const finalizeRoll = (overrideDice?: number[]) => {
-    const finalDice = overrideDice || (isNoisy
+    const finalDice = overrideDice || (effectiveIsNoisy
       ? [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1]
       : [Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1, Math.floor(Math.random() * 6) + 1]
     );
@@ -89,7 +121,7 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
     let sum = 0;
     let discIdx: number | null = null;
 
-    if (isNoisy) {
+    if (effectiveIsNoisy) {
       sum = finalDice[0] + finalDice[1];
     } else {
       let maxVal = -1;
@@ -117,7 +149,7 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
   };
 
   const handleRerollDie = (dieIndex: number) => {
-    if (playerReputationTokens < 2) return;
+    if (isManualTest || playerReputationTokens < 2 || passed) return;
     soundFx.playClick();
     if (onUseReputationReroll) {
       onUseReputationReroll();
@@ -127,6 +159,12 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
     newDice[dieIndex] = Math.floor(Math.random() * 6) + 1;
     finalizeRoll(newDice);
   };
+
+  const bypassTriggersFine = playerAlertTokens >= 1;
+  const baseExploitsSum = exploitsAtRisk.reduce((acc, cur) => acc + cur.points, 0);
+  const modifiersSum = payoutModifiersAtRisk.reduce((acc, cur) => acc + cur.delta, 0);
+  const grossPreservedPayout = Math.max(0, baseExploitsSum + programBonusAtRisk + modifiersSum);
+  const netPreservedWithBypass = Math.max(0, grossPreservedPayout - (bypassTriggersFine ? 2000 : 0));
 
   const handleConfirmResult = () => {
     if (passed === null) return;
@@ -205,32 +243,77 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
       >
         <div
           style={{
+            position: 'relative',
             margin: '0 auto 12px',
             width: '60px',
             height: '60px',
             borderRadius: '50%',
-            background: isNoisy ? 'rgba(255, 51, 75, 0.15)' : 'rgba(0, 229, 255, 0.15)',
+            background: effectiveIsNoisy ? 'rgba(255, 51, 75, 0.15)' : 'rgba(0, 229, 255, 0.15)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            border: `1px solid ${isNoisy ? '#ff334b' : '#00e5ff'}`
+            border: `1px solid ${effectiveIsNoisy ? '#ff334b' : '#00e5ff'}`
           }}
         >
-          <Dices size={34} color={isNoisy ? '#ff334b' : '#00e5ff'} />
+          <Dices size={34} color={effectiveIsNoisy ? '#ff334b' : '#00e5ff'} />
         </div>
+
+        {isManualTest && (
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontFamily: 'monospace', fontSize: '10px', fontWeight: '900', background: 'rgba(124, 58, 237, 0.25)', color: '#c4b5fd', border: '1px solid #7c3aed', borderRadius: '4px', padding: '3px 8px' }}>
+              🧪 {language === 'en' ? 'SIMULATION ONLY — NO GAME EFFECT' : 'APENAS SIMULAÇÃO — SEM EFEITO NA PARTIDA'}
+            </span>
+            <div style={{ display: 'flex', gap: '4px' }}>
+              <button
+                type="button"
+                onClick={() => switchSimulatorMode(true)}
+                style={{
+                  padding: '3px 8px',
+                  fontSize: '10px',
+                  fontFamily: 'monospace',
+                  fontWeight: '800',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  background: effectiveIsNoisy ? '#ff334b' : 'rgba(255,255,255,0.08)',
+                  color: '#fff',
+                  border: '1px solid #ff334b'
+                }}
+              >
+                2D6 Noisy
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSimulatorMode(false)}
+                style={{
+                  padding: '3px 8px',
+                  fontSize: '10px',
+                  fontFamily: 'monospace',
+                  fontWeight: '800',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  background: !effectiveIsNoisy ? '#00e5ff' : 'rgba(255,255,255,0.08)',
+                  color: !effectiveIsNoisy ? '#000' : '#fff',
+                  border: '1px solid #00e5ff'
+                }}
+              >
+                3D6 Stealth
+              </button>
+            </div>
+          </div>
+        )}
 
         <div
           style={{
             fontFamily: 'monospace',
             fontSize: '11px',
-            color: isNoisy ? '#ff5566' : '#00e5ff',
+            color: effectiveIsNoisy ? '#ff5566' : '#00e5ff',
             letterSpacing: '3px',
             textTransform: 'uppercase',
             marginBottom: '4px',
             fontWeight: 'bold'
           }}
         >
-          {isNoisy
+          {effectiveIsNoisy
             ? (language === 'en' ? '⚡ PATCH SPEED CHECK — NOISY MODE (2D6)' : '⚡ PATCH SPEED CHECK — MODO NOISY (2D6)')
             : (language === 'en' ? '🥷 PATCH SPEED CHECK — STEALTH MODE (3D6)' : '🥷 PATCH SPEED CHECK — MODO STEALTH (3D6)')}
         </div>
@@ -289,11 +372,11 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
           }}
         >
           {dice.map((d, idx) => {
-            const isDiscarded = !isNoisy && rolled && discardedIndex === idx;
+            const isDiscarded = !effectiveIsNoisy && rolled && discardedIndex === idx;
             return (
               <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
                 {getD6Svg(d, isDiscarded)}
-                {rolled && playerReputationTokens >= 2 && !rolling && (
+                {!isManualTest && rolled && !passed && playerReputationTokens >= 2 && !rolling && (
                   <button
                     onClick={() => handleRerollDie(idx)}
                     style={{
@@ -346,16 +429,16 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
               )}
             </div>
 
-            {playerReputationTokens >= 2 && !passed && (
+            {!isManualTest && playerReputationTokens >= 2 && !passed && (
               <div style={{ fontSize: '11px', color: '#ffb800', marginTop: '6px' }}>
                 {language === 'en'
                   ? `💡 You have ${playerReputationTokens} 🐝 Tokens! You can click the "Reroll" button below any die to try escaping the Patch.`
-                  : `💡 Você possui ${playerReputationTokens} 🐝 Tokens! Pode clicar no botão "Reroll" acima de qualquer dado para tentar escapar do Patch.`}
+                  : `💡 Você possui ${playerReputationTokens} 🐝 Tokens! Pode clicar no botão "Reroll" abaixo de qualquer dado para tentar escapar do Patch.`}
               </div>
             )}
 
-            {/* QUADRO DE TELEMETRIA: VALOR SOB RISCO (EXPLOITS NA MESA + PROGRAMA) */}
-            {!passed && exploitsAtRisk.length > 0 && (
+            {/* QUADRO DE TELEMETRIA: VALOR SOB RISCO (EXPLOITS NA MESA + PROGRAMA + MODIFICADORES) */}
+            {!isManualTest && !passed && exploitsAtRisk.length > 0 && (
               <div
                 style={{
                   background: '#1F1715',
@@ -383,9 +466,23 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
                       <span style={{ fontWeight: '800', color: '#00ff66' }}>+${programBonusAtRisk.toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}</span>
                     </div>
                   )}
+                  {payoutModifiersAtRisk.map((mod, idx) => (
+                    <div key={`mod-${idx}`} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>• {mod.label}</span>
+                      <span style={{ fontWeight: '800', color: mod.delta >= 0 ? '#00ff66' : '#f87171' }}>
+                        {mod.delta >= 0 ? '+' : '-'}${Math.abs(mod.delta).toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}
+                      </span>
+                    </div>
+                  ))}
+                  {bypassTriggersFine && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#fca5a5' }}>
+                      <span>• {language === 'en' ? 'Critical Alarm Penalty (2/2🐞 on Bypass)' : 'Multa Alarme Crítico (2/2🐞 no Bypass)'}</span>
+                      <span style={{ fontWeight: '900', color: '#f87171' }}>-$2.000</span>
+                    </div>
+                  )}
                   <div style={{ borderTop: '1px dashed #666', paddingTop: '4px', marginTop: '4px', display: 'flex', justifyContent: 'space-between', fontWeight: '900', fontSize: '12px', color: '#00ff66' }}>
-                    <span>{language === 'en' ? 'TOTAL PRESERVED IF USING BYPASS:' : 'TOTAL PRESERVADO SE USAR BYPASS:'}</span>
-                    <span>+${(exploitsAtRisk.reduce((acc, cur) => acc + cur.points, 0) + programBonusAtRisk).toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}</span>
+                    <span>{language === 'en' ? 'NET PRESERVED IF USING BYPASS:' : 'SALDO LÍQUIDO SE USAR BYPASS:'}</span>
+                    <span>+${netPreservedWithBypass.toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}</span>
                   </div>
                 </div>
               </div>
@@ -394,16 +491,66 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
         )}
 
         {/* Action Buttons */}
-        <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
-          {!rolled ? (
+        <div style={{ display: 'flex', gap: '10px', marginTop: '20px', flexWrap: 'wrap' }}>
+          {isManualTest ? (
+            <>
+              <button
+                onClick={rollAllDice}
+                disabled={rolling}
+                style={{
+                  flex: 1,
+                  padding: '13px',
+                  background: '#7C3AED',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontSize: '13px',
+                  fontWeight: '900',
+                  fontFamily: 'monospace',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '7px'
+                }}
+              >
+                <Dices size={17} /> {rolling
+                  ? (language === 'en' ? 'Rolling...' : 'Rolando...')
+                  : (language === 'en' ? `Simulate Roll (${effectiveIsNoisy ? '2D6' : '3D6'})` : `Simular Rolagem (${effectiveIsNoisy ? '2D6' : '3D6'})`)}
+              </button>
+              <button
+                onClick={() => {
+                  soundFx.playClick();
+                  if (onCloseSimulator) onCloseSimulator();
+                  else onRollComplete({ diceValues: dice, evaluatedSum, threshold, passed: true });
+                }}
+                style={{
+                  padding: '13px 18px',
+                  background: '#1f2937',
+                  color: '#fff',
+                  border: '1px solid #4b5563',
+                  borderRadius: '6px',
+                  fontSize: '13px',
+                  fontWeight: '800',
+                  fontFamily: 'monospace',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+              >
+                <X size={15} /> {language === 'en' ? 'Close' : 'Fechar'}
+              </button>
+            </>
+          ) : !rolled ? (
             <button
               onClick={rollAllDice}
               disabled={rolling}
               style={{
                 flex: 1,
                 padding: '14px',
-                background: isNoisy ? '#ff334b' : '#00ff66',
-                color: isNoisy ? '#fff' : '#000',
+                background: effectiveIsNoisy ? '#ff334b' : '#00ff66',
+                color: effectiveIsNoisy ? '#fff' : '#000',
                 border: 'none',
                 borderRadius: '6px',
                 fontSize: '14px',
@@ -416,9 +563,9 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
                 gap: '8px'
               }}
             >
-              <Dices size={18} /> {rolling 
-                ? (language === 'en' ? 'Rolling D6 Dice...' : 'Rolando Dados D6...') 
-                : (language === 'en' ? `Roll Patch Defense (${isNoisy ? '2D6' : '3D6'})` : `Rolar Dados de Patch (${isNoisy ? '2D6' : '3D6'})`)}
+              <Dices size={18} /> {rolling
+                ? (language === 'en' ? 'Rolling D6 Dice...' : 'Rolando Dados D6...')
+                : (language === 'en' ? `Roll Patch Defense (${effectiveIsNoisy ? '2D6' : '3D6'})` : `Rolar Dados de Patch (${effectiveIsNoisy ? '2D6' : '3D6'})`)}
             </button>
           ) : passed ? (
             <button
@@ -448,10 +595,31 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
           ) : (
             <div style={{ display: 'flex', gap: '10px', width: '100%', flexWrap: 'wrap' }}>
               {hasBypass && onDefusePatch && (
+                bypassBlockedByEvent ? (
+                  <div
+                    style={{
+                      flex: 1,
+                      minWidth: '180px',
+                      padding: '10px',
+                      background: 'rgba(185, 28, 28, 0.18)',
+                      color: '#fca5a5',
+                      border: '1.5px dashed #ef4444',
+                      borderRadius: '6px',
+                      fontWeight: '900',
+                      fontFamily: 'monospace',
+                      fontSize: '11px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    ⏳ {language === 'en' ? 'Bypass BLOCKED (CVE Assignment Delayed!)' : 'Bypass BLOQUEADO (CVE Assignment Delayed!)'}
+                  </div>
+                ) : (
                 <button
                   onClick={() => {
                     soundFx.playClick();
-                    onDefusePatch();
+                    onDefusePatch({ evaluatedSum, threshold });
                   }}
                   style={{
                     flex: 1,
@@ -472,16 +640,21 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
                     : (language === 'en' ? 'Guarantees report payout, cancels discard and discards Bypass (+1 Alert)' : 'Garante o Payout do Report, anula o descarte e descarta o Bypass (+1 Alerta)')}
                 >
                   {diceRollReason === 'endTurn'
-                    ? (language === 'en' ? '🛡️ Use Bypass (Saves Exploits & +1 Alert)' : '🛡️ Usar Bypass (Salva Exploits & +1 Alerta)')
-                    : (language === 'en' ? '🛡️ Activate Bypass (Guarantees Payout & +1 Alert)' : '🛡️ Ativar Bypass (Garante Payout & +1 Alerta)')}
+                    ? (bypassTriggersFine
+                        ? (language === 'en' ? '🛡️ Use Bypass (Saves Exploits, 2🐞 = -$2k)' : '🛡️ Usar Bypass (Salva Exploits, 2🐞 = -$2k)')
+                        : (language === 'en' ? '🛡️ Use Bypass (Saves Exploits & +1 Alert)' : '🛡️ Usar Bypass (Salva Exploits & +1 Alerta)'))
+                    : (bypassTriggersFine
+                        ? (language === 'en' ? '🛡️ Activate Bypass (Payout, 2🐞 = -$2k)' : '🛡️ Ativar Bypass (Payout, 2🐞 = -$2k)')
+                        : (language === 'en' ? '🛡️ Activate Bypass (Guarantees Payout & +1 Alert)' : '🛡️ Ativar Bypass (Garante Payout & +1 Alerta)'))}
                 </button>
+                )
               )}
 
               <button
                 onClick={() => {
                   soundFx.playClick();
                   if (onAcceptPatch) {
-                    onAcceptPatch();
+                    onAcceptPatch({ evaluatedSum, threshold });
                   } else {
                     handleConfirmResult();
                   }
@@ -500,11 +673,15 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
                   cursor: 'pointer',
                   boxShadow: '0 2px 6px rgba(185, 28, 28, 0.4)'
                 }}
-                title={language === 'en' ? 'Discards exploits and active program, gains 1 Alert and draws 1 consolation card' : 'Descarta seus exploits e programa ativo, recebe 1 Alerta e compra 1 consolação'}
+                title={language === 'en' ? 'Discards exploits and active program and draws 1 consolation card' : 'Descarta seus exploits e programa ativo e compra 1 carta de consolação'}
               >
                 {diceRollReason === 'endTurn'
-                  ? (language === 'en' ? '💥 Accept Patch (Lose Exploits, +1 Alert & +1 Card)' : '💥 Aceitar Patch (Perde Exploits, +1 Alerta & +1 Carta)')
-                  : (language === 'en' ? '💥 Accept Patch (Lose Payout, +1 Alert & +1 Card)' : '💥 Aceitar Patch (Perde Payout, +1 Alerta & +1 Carta)')}
+                  ? (playerAlertTokens >= 1
+                      ? (language === 'en' ? '💥 Accept Patch (Lose Exploits, Keeps 1🐞 & +1 Card)' : '💥 Aceitar Patch (Perde Exploits, Mantém 1🐞 & +1 Carta)')
+                      : (language === 'en' ? '💥 Accept Patch (Lose Exploits, +1 Alert & +1 Card)' : '💥 Aceitar Patch (Perde Exploits, +1 Alerta & +1 Carta)'))
+                  : (playerAlertTokens >= 1
+                      ? (language === 'en' ? '💥 Accept Patch (Lose Payout, Keeps 1🐞 & +1 Card)' : '💥 Aceitar Patch (Perde Payout, Mantém 1🐞 & +1 Carta)')
+                      : (language === 'en' ? '💥 Accept Patch (Lose Payout, +1 Alert & +1 Card)' : '💥 Aceitar Patch (Perde Payout, +1 Alerta & +1 Carta)'))}
               </button>
             </div>
           )}

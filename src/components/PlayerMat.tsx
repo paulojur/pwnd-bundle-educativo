@@ -365,6 +365,7 @@ export const PlayerMat: React.FC<PlayerMatProps> = ({
                 </span>
                 {!isPendingProgram && (
                   <button
+                    disabled={!isCurrentTurnPlayer}
                     onClick={() => {
                       soundFx.playClick();
                       if (onOpenProgramSelector) {
@@ -374,13 +375,13 @@ export const PlayerMat: React.FC<PlayerMatProps> = ({
                       }
                     }}
                     style={{
-                      background: '#FEF3C7',
-                      border: '1px solid #D97706',
+                      background: isCurrentTurnPlayer ? '#FEF3C7' : '#F3F4F6',
+                      border: `1px solid ${isCurrentTurnPlayer ? '#D97706' : '#D1D5DB'}`,
                       borderRadius: '4px',
                       padding: '2px 7px',
-                      color: '#92400E',
+                      color: isCurrentTurnPlayer ? '#92400E' : '#9CA3AF',
                       fontSize: '9.5px',
-                      cursor: 'pointer',
+                      cursor: isCurrentTurnPlayer ? 'pointer' : 'not-allowed',
                       fontWeight: '800',
                       fontFamily: 'monospace'
                     }}
@@ -702,16 +703,17 @@ export const PlayerMat: React.FC<PlayerMatProps> = ({
           </div>
 
           {/* ─────────────────────────────────────────────────────────────
-              COLUNA 3 (DIREITA): EVENT 1, EVENT 2
+              COLUNA 3 (DIREITA): EVENT 1, EVENT 2 (+ SLOTS DINÂMICOS SE >2 EFEITOS ATIVOS)
           ───────────────────────────────────────────────────────────── */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {['EVENT 1', 'EVENT 2'].map((eventSlot, idx) => {
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {Array.from({ length: Math.max(2, activeEvents.length) }, (_, idx) => {
+              const eventSlot = idx < 2 ? `EVENT ${idx + 1}` : `STATUS ${idx + 1}`;
               const activeEvent = activeEvents[idx];
               const locEv = activeEvent ? getLocalizedEvent(activeEvent, language) : null;
 
               return (
                 <div
-                  key={eventSlot}
+                  key={`${eventSlot}-${activeEvent?.id || idx}`}
                   style={{
                     flex: 1,
                     border: activeEvent ? '2px solid #B91C1C' : '1.5px solid #2B2620',
@@ -730,10 +732,10 @@ export const PlayerMat: React.FC<PlayerMatProps> = ({
 
                   {activeEvent && locEv ? (
                     <div style={{ margin: 'auto 0' }}>
-                      <div style={{ fontSize: '12.5px', fontWeight: '900', color: '#991B1B', fontFamily: 'monospace' }}>
+                      <div style={{ fontSize: '12px', fontWeight: '900', color: '#991B1B', fontFamily: 'monospace' }}>
                         {locEv.name}
                       </div>
-                      <div style={{ fontSize: '10px', color: '#2B2620', fontWeight: '600', marginTop: '5px', lineHeight: '1.35', background: '#FFFFFF', padding: '5px 7px', borderRadius: '4px', border: '1px solid #FCA5A5' }}>
+                      <div style={{ fontSize: '9.5px', color: '#2B2620', fontWeight: '600', marginTop: '4px', lineHeight: '1.3', background: '#FFFFFF', padding: '5px 7px', borderRadius: '4px', border: '1px solid #FCA5A5' }}>
                         {locEv.description}
                       </div>
                     </div>
@@ -743,7 +745,7 @@ export const PlayerMat: React.FC<PlayerMatProps> = ({
                     </div>
                   )}
 
-                  <div style={{ fontSize: '9.5px', color: activeEvent ? '#991B1B' : '#5A5245', fontWeight: activeEvent ? '800' : '600', textAlign: 'center', borderTop: '1px solid #E2D7C5', paddingTop: '4px', fontFamily: 'monospace' }}>
+                  <div style={{ fontSize: '9px', color: activeEvent ? '#991B1B' : '#5A5245', fontWeight: activeEvent ? '800' : '600', textAlign: 'center', borderTop: '1px solid #E2D7C5', paddingTop: '4px', fontFamily: 'monospace' }}>
                     {activeEvent
                       ? (language === 'en' ? '🚨 Active Effect in Round/Turn' : '🚨 Efeito Ativo na Rodada/Turno')
                       : (language === 'en' ? 'Empty Slot' : 'Slot Livre')}

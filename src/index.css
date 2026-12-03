@@ -257,6 +257,22 @@ body {
   }
 }
 
+/* Hover dinâmico nos cartões e marcos do Central Board */
+.center-program-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14) !important;
+}
+
+.center-milestone-pill:hover {
+  transform: translateY(-1px);
+}
+
+@media (max-width: 1120px) {
+  .center-board-split {
+    grid-template-columns: 1fr !important;
+  }
+}
+
 /* ================= RESPONSIVE MOBILE OVERRIDES ================= */
 @media (max-width: 900px) {
   .responsive-playmat-grid,

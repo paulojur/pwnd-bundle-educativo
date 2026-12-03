@@ -47,7 +47,7 @@ export const mapCanonicalToCardV2 = (card: any, idx?: number): CardV2 => {
     const cvssNum = parseFloat((v.cvss || '').replace(/[^0-9.]/g, '')) || 5.0;
 
     return {
-      id: v.id,
+      id: idx !== undefined && idx >= 500 ? `${v.id}-copy-${idx}` : v.id,
       canonicalId: v.id,
       name: v.name,
       enName: v.name,
@@ -147,11 +147,18 @@ const shuffleArray = <T,>(array: T[]): T[] => {
 export type PlayerRoleId = 'player-1' | 'player-2' | 'player-3' | 'player-4' | 'player-5' | 'player-6';
 
 export interface PlayerTurnStatus {
-  noExploitNextTurn?: boolean;      // evt-03: Out of Scope!
-  noReportNextTurn?: boolean;       // evt-04: Legal Threat!
-  noToolsNextTurn?: boolean;        // evt-05: Triage Delay!
-  scopeExpansionNextTurn?: boolean; // evt-08: Scope Expansion!
-  noReconNextTurn?: boolean;        // evt-18: Rate Limited!
+  noExploitNextTurn?: boolean;      // evt-03: Out of Scope! (ativo neste turno)
+  noReportNextTurn?: boolean;       // evt-04: Legal Threat! (ativo neste turno)
+  noToolsNextTurn?: boolean;        // evt-05: Triage Delay! (ativo neste turno)
+  scopeExpansionNextTurn?: boolean; // evt-08: Scope Expansion! (ativo neste turno)
+  noReconNextTurn?: boolean;        // evt-18: Rate Limited! (ativo neste turno)
+  // Efeitos de "próximo turno" recebidos durante o próprio turno (ex.: Report), promovidos ao encerrar este turno
+  pendingNoExploit?: boolean;
+  pendingNoReport?: boolean;
+  pendingNoTools?: boolean;
+  pendingScopeExpansion?: boolean;
+  pendingNoRecon?: boolean;
+  freeToolInstallReady?: boolean;   // Casa Especial $24.500 (Patrocínio de Elite): persiste até ser usada
   hallOfFameBonus?: number;         // evt-17: Hall of Fame Update! (+$1.500 no próximo Report)
   redirectUsedThisRound?: boolean;  // Social Engineer: Caos Redirecionado (1x/rodada)
 }
@@ -180,7 +187,7 @@ export interface AuditLogEntry {
   playerId?: PlayerRoleId;
   playerName?: string;
   archetypeName?: string;
-  category: 'SETUP' | 'PROGRAM' | 'RECON' | 'EXPLOIT' | 'REPORT' | 'PATCH' | 'TOOL' | 'EVENT' | 'ALERT' | 'ARCHETYPE' | 'TURN';
+  category: 'SETUP' | 'PROGRAM' | 'RECON' | 'EXPLOIT' | 'REPORT' | 'PATCH' | 'TOOL' | 'EVENT' | 'ALERT' | 'ARCHETYPE' | 'TURN' | 'FEEDBACK';
   title: string;
   details: string;
   status?: 'EXECUTED' | 'BLOCKED' | 'PASSIVE' | 'PENALTY';
@@ -334,18 +341,19 @@ const createInitialGameState = (count: number = 2, customNames?: Partial<Record<
   // Tool Deck: 48 cartas com IDs únicos por cópia
   const shuffledTools = shuffleArray(buildCanonicalV14ToolDeck().map((c, i) => mapCanonicalToCardV2(c, i)));
 
-  // Event Deck: 24 cartas
+  // Event Deck: 24 cartas (effectType correto para destaque visual verde em eventos positivos no EventCardModal)
+  const POSITIVE_EVENT_IDS = new Set(['evt-06', 'evt-07', 'evt-08', 'evt-10', 'evt-13', 'evt-17', 'evt-20', 'evt-23', 'evt-24']);
   const eventCardsFormatted: EventCardData[] = V14_EVENTS.map((e, idx) => ({
     id: e.id,
     number: String(idx + 1).padStart(2, '0'),
     name: e.title,
     enName: e.title,
     technicalReference: e.subtitle || e.title,
-    icon: '🚨',
+    icon: POSITIVE_EVENT_IDS.has(e.id) ? '✨' : '🚨',
     targetText: e.moment || 'Mesa',
     simpleDescription: e.description,
     ptDescription: e.description,
-    effectType: 'patch'
+    effectType: POSITIVE_EVENT_IDS.has(e.id) ? 'bounty' : 'patch'
   }));
   const shuffledEvents = shuffleArray(eventCardsFormatted);
 
@@ -428,6 +436,7 @@ export interface DeployedExploit {
 
 export interface BountyTransaction {
   id: string;
+  playerId?: PlayerRoleId;
   turn: number;
   type: 'Report' | 'Event' | 'Penalty';
   description: string;
@@ -503,9 +512,11 @@ interface BoardGameContextType {
     message: string;
     type: 'alert' | 'info' | 'positive';
   } | null;
+  pendingAlertCount: number;
   dismissIncomingAlert: () => void;
-  triggerEventAlert: (title: string, message: string, targetRole?: PlayerRoleId | 'all', type?: 'alert' | 'info' | 'positive') => void;
+  triggerEventAlert: (title: string, message: string, targetRole?: PlayerRoleId | 'all', type?: 'alert' | 'info' | 'positive', excludeSelf?: boolean) => void;
 
+  pendingTurnAdvance: boolean;
   patchAlertModal: boolean;
   alertServerName: string | null;
   isDiceModalOpen: boolean;
@@ -519,32 +530,33 @@ interface BoardGameContextType {
   leaveLanRoom: () => void;
   startLanMatch: (code: string, count?: number, hostNickname?: string) => void;
   setPlayerNickname: (role: PlayerRoleId, nickname: string) => void;
-  setMyRole: (role: PlayerRoleId) => void;
+  setMyRole: (role: PlayerRoleId, force?: boolean) => void;
   setGameMode: (mode: 'solo' | 'hotseat' | 'lan') => void;
   completeSetup: (archetype: Archetype, program: ProgramCard) => void;
   drawEventCard: () => void;
   closeEventModal: () => void;
+  closeDiceModal: () => void;
   setGameWinner: (winner: string | null) => void;
   movePawn: (targetNodeId: string) => void;
-  actionVarrer: () => void;
-  actionInfiltrar: (cardId: string) => void;
+  actionVarrer: () => number;
+  actionInfiltrar: (cardId: string) => boolean;
   discardCardFromHand: (cardId: string) => void;
   recycleHandCards: (cardId1: string, cardId2: string) => void;
   abandonActiveProgram: () => void;
-  moveCardToToolsRack: (cardId: string) => void;
+  moveCardToToolsRack: (cardId: string) => boolean;
   cancelToolInstall: () => void;
   confirmToolInstall: (discardCardId: string) => void;
   activateInstalledTool: (toolInstanceId: string) => void;
-  moveCardToDefuseSlot: (cardId: string) => void;
+  moveCardToDefuseSlot: (cardId: string) => boolean;
   activateCveProtection: () => void;
   actionReportar: () => void;
   triggerManualDiceRoll: () => void;
-  selectNewProgram: (program: ProgramCard) => void;
-  drawSurpriseProgramFromDeck: () => void;
+  selectNewProgram: (program: ProgramCard) => boolean;
+  drawSurpriseProgramFromDeck: () => boolean;
   rotateMarketProgram: (programId: string) => void;
   handleDiceRollResult: (result: any) => void;
-  defusePatch: () => void;
-  acceptPatch: () => void;
+  defusePatch: (rollMeta?: { evaluatedSum: number; threshold: number }) => void;
+  acceptPatch: (rollMeta?: { evaluatedSum: number; threshold: number }) => void;
   endTurn: () => void;
   resetBoardGame: () => void;
   actionSocialPhishing?: (chosenCardIdToGive?: string, chosenTargetId?: PlayerRoleId) => void;
@@ -584,7 +596,6 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const [pendingToolInstall, setPendingToolInstall] = useState<CardV2 | null>(null);
   const [toolInstalledThisTurn, setToolInstalledThisTurn] = useState<boolean>(false);
-  const [freeToolInstallAvailable, setFreeToolInstallAvailable] = useState<boolean>(false);
   const [exploitsPlayedThisTurn, setExploitsPlayedThisTurn] = useState<number>(0);
   const [freeExploitDeploysRemaining, setFreeExploitDeploysRemaining] = useState<number>(0);
   const [phishingUsedThisTurn, setPhishingUsedThisTurn] = useState<boolean>(false);
@@ -594,6 +605,33 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [deployedExploits, setDeployedExploits] = useState<DeployedExploit[]>([]);
   const [currentTurn, setCurrentTurn] = useState<number>(1);
   const [bountyLedger, setBountyLedger] = useState<BountyTransaction[]>([]);
+  const bountyLedgerRef = useRef<BountyTransaction[]>([]);
+  const appendBountyLedger = useCallback((entries: BountyTransaction[]) => {
+    if (!entries || entries.length === 0) return bountyLedgerRef.current;
+    const next = [...bountyLedgerRef.current, ...entries];
+    bountyLedgerRef.current = next;
+    setBountyLedger(next);
+    return next;
+  }, []);
+  const clearBountyLedger = useCallback(() => {
+    bountyLedgerRef.current = [];
+    setBountyLedger([]);
+  }, []);
+  // Roteia cartas descartadas da mão para a pilha correta (Tools -> toolDiscard, Main -> discardPile)
+  const routeDiscardedCards = (
+    cards: CardV2[],
+    baseMainDiscard: CardV2[],
+    baseToolDiscard: CardV2[]
+  ): { nextDiscard: CardV2[]; nextToolDiscard: CardV2[] } => {
+    const nextDiscard = [...baseMainDiscard];
+    const nextToolDiscard = [...baseToolDiscard];
+    cards.forEach(c => {
+      if (!c) return;
+      if (c.type === 'tool') nextToolDiscard.push(c);
+      else nextDiscard.push(c);
+    });
+    return { nextDiscard, nextToolDiscard };
+  };
   const [activeRoundEvents, setActiveRoundEvents] = useState<RoundActiveEvent[]>([]);
 
   const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(false);
@@ -628,45 +666,86 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const [bots] = useState<any[]>([]);
   const [gameWinner, setGameWinner] = useState<string | null>(null);
-  const [targetHitRound, setTargetHitRound] = useState<number | null>(null);
+  const [targetHitRound, setTargetHitRoundState] = useState<number | null>(null);
+  const targetHitRoundRef = useRef<number | null>(null);
+  const updateTargetHitRound = useCallback((val: number | null) => {
+    targetHitRoundRef.current = val;
+    setTargetHitRoundState(val);
+  }, []);
+  const queuedDeckPeeksRef = useRef<DeckPeekState[]>([]);
+  const postThroneEventDecksRef = useRef<{ deck: EventCardData[]; discard: EventCardData[] } | null>(null);
+  const pendingDeferredEventRef = useRef<{
+    players: Record<PlayerRoleId, PlayerState>;
+    exploits: DeployedExploit[];
+    authorRole: PlayerRoleId;
+    decks: {
+      tools: CardV2[];
+      toolDiscard: CardV2[];
+      mainDeck: CardV2[];
+      discardPile: CardV2[];
+      market: ProgramCard[];
+      programDeck: ProgramCard[];
+      programDiscard: ProgramCard[];
+    };
+  } | null>(null);
   const [awaitingProgramPick, setAwaitingProgramPick] = useState<boolean>(false);
   const [programPickReason, setProgramPickReason] = useState<string | null>(null);
   const [duelRotationsRemaining, setDuelRotationsRemaining] = useState<number>(0);
   const [pendingTurnAdvance, setPendingTurnAdvance] = useState<boolean>(false);
-  const [incomingAlertNotification, setIncomingAlertNotification] = useState<{
+  const [alertQueue, setAlertQueue] = useState<{
     id: string;
     title: string;
     message: string;
     type: 'alert' | 'info' | 'positive';
-  } | null>(null);
+  }[]>([]);
+
+  const incomingAlertNotification = alertQueue[0] || null;
+  const pendingAlertCount = alertQueue.length;
+
+  const enqueueAlert = useCallback((alertItem: { id: string; title: string; message: string; type: 'alert' | 'info' | 'positive' }) => {
+    setAlertQueue(prev => {
+      // Evita duplicata imediata com mesmo título e mensagem no topo da fila
+      if (prev.length > 0 && prev[prev.length - 1].title === alertItem.title && prev[prev.length - 1].message === alertItem.message) {
+        return prev;
+      }
+      return [...prev.slice(-7), alertItem];
+    });
+  }, []);
 
   const dismissIncomingAlert = useCallback(() => {
-    setIncomingAlertNotification(null);
+    setAlertQueue(prev => prev.slice(1));
   }, []);
 
   const triggerEventAlert = useCallback((
     title: string,
     message: string,
     targetRole?: PlayerRoleId | 'all',
-    type?: 'alert' | 'info' | 'positive'
+    type?: 'alert' | 'info' | 'positive',
+    excludeSelf: boolean = false
   ) => {
+    const resolvedType = type || 'alert';
     const alertData = {
-      id: String(Date.now()),
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title,
       message,
-      type: type || 'alert'
+      type: resolvedType
     };
-    if (!targetRole || targetRole === myRole || targetRole === 'all') {
-      soundFx.playPatchDeployedAlarm();
-      setIncomingAlertNotification(alertData);
+    const shouldShowLocally = !excludeSelf && (!targetRole || targetRole === myRole || targetRole === 'all');
+    if (shouldShowLocally) {
+      if (resolvedType === 'alert') {
+        soundFx.playPatchDeployedAlarm();
+      } else {
+        soundFx.playScan();
+      }
+      enqueueAlert(alertData);
     }
     supabaseSync.broadcast('EVENT_ALERT', {
       title,
       message,
       targetRole: targetRole || 'all',
-      type: type || 'alert'
+      type: resolvedType
     });
-  }, [myRole]);
+  }, [myRole, enqueueAlert]);
 
   const currentPlayer = players[myRole] || players['player-1'];
   const isMyTurn = myRole === activePlayerRole;
@@ -680,6 +759,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const dynamicMaxHandSize = getPlayerMaxHandSize(currentPlayer);
   const needsDiscard = currentPlayer.hand.length > dynamicMaxHandSize;
+  const freeToolInstallAvailable = Boolean(currentPlayer.statusEffects?.freeToolInstallReady);
 
   const isProvaOob = (card: CardV2) => {
     const id = (card.canonicalId || card.id || '').toUpperCase();
@@ -703,7 +783,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     ...(currentPlayer.statusEffects?.noToolsNextTurn ? [{ id: 'evt-05', name: 'Triage Delay!', simpleDescription: 'Impedido de instalar ou ativar Tools neste turno.' }] : []),
     ...(currentPlayer.statusEffects?.scopeExpansionNextTurn ? [{ id: 'evt-08', name: 'Scope Expansion!', simpleDescription: 'Suas vulnerabilidades ignoram escopo neste turno!' }] : []),
     ...(currentPlayer.statusEffects?.noReconNextTurn ? [{ id: 'evt-18', name: 'Rate Limited!', simpleDescription: 'Impedido de comprar cartas no Recon neste turno.' }] : []),
-    ...(currentPlayer.statusEffects?.hallOfFameBonus ? [{ id: 'evt-17', name: 'Hall of Fame (+1.5k)', simpleDescription: '+$1.500 de bônus no próximo Report bem-sucedido!' }] : [])
+    ...(currentPlayer.statusEffects?.hallOfFameBonus ? [{ id: 'evt-17', name: 'Hall of Fame (+1.5k)', simpleDescription: '+$1.500 de bônus no próximo Report bem-sucedido!' }] : []),
+    ...(currentPlayer.statusEffects?.freeToolInstallReady ? [{ id: 'milestone-24500', name: 'Patrocínio de Elite ($24.5k)', simpleDescription: 'Próxima instalação de Tool na bancada é GRÁTIS (sem descartar carta da mão)!' }] : [])
   ];
 
   const updateCurrentPlayer = useCallback((updater: (prev: PlayerState) => PlayerState) => {
@@ -806,10 +887,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         score: Math.max(0, prev.score - 2000),
         alertaTokens: 0
       }));
-      setBountyLedger(prev => [
-        ...prev,
+      const nextLedger = appendBountyLedger([
         {
-          id: 'pen-' + Date.now(),
+          id: `pen-${p.id}-${Date.now()}`,
+          playerId: p.id,
           turn: currentTurn,
           type: 'Penalty',
           description: `Alarme Crítico (2🐞) - ${p.name}`,
@@ -817,6 +898,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           mathBreakdown: `Acumulou 2 Tokens de Alerta (-$2.000 e alertas zerados)`
         }
       ]);
+      if (gameMode === 'lan' || Boolean(roomCode)) {
+        supabaseSync.broadcast('STATE_SYNC', { bountyLedger: nextLedger });
+      }
       recordAudit('ALERT', 'Alarme Crítico (2🐞): -$2.000', `${p.name} atingiu 2 Tokens de Alerta! Perdeu -$2.000 na Bounty Track e devolveu os 2 tokens.`, p, 'PENALTY');
     } else {
       updateCurrentPlayer(prev => ({ ...prev, alertaTokens: next }));
@@ -853,22 +937,39 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // Manual §02: ao mudar a quantidade de jogadores, ajusta mãos e programas iniciais
   const setPlayerCount = (count: number) => {
+    // Em partidas online (LAN), impede alteração da quantidade de jogadores no meio da sala
+    if (gameMode === 'lan' || Boolean(roomCode)) {
+      return;
+    }
     const old = playerCount;
     if (count === old) return;
     const ids: PlayerRoleId[] = ['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'];
     let deck = [...mainDeck];
+    let tDiscard = [...toolDiscard];
     let pDeck = [...programDeck];
     let pDiscard = [...programDiscard];
     const nextPlayers = { ...players };
 
     if (count < old) {
       ids.slice(count, old).forEach(id => {
-        deck = shuffleArray([...deck, ...nextPlayers[id].hand]);
+        const handNonTools = nextPlayers[id].hand.filter(c => c.type !== 'tool');
+        const handTools = nextPlayers[id].hand.filter(c => c.type === 'tool');
+        deck = shuffleArray([...deck, ...handNonTools]);
+        if (handTools.length > 0) tDiscard = [...tDiscard, ...handTools];
         if (nextPlayers[id].activeProgram) {
           pDeck = shuffleArray([...pDeck, nextPlayers[id].activeProgram!]);
         }
         nextPlayers[id] = { ...nextPlayers[id], hand: [], activeProgram: null };
       });
+      // Evita assento órfão se o jogador ativo ou selecionado ficou fora do novo intervalo
+      if (ids.indexOf(activePlayerRole) >= count) {
+        nextPlayers['player-1'] = { ...nextPlayers['player-1'], actionsRemaining: Math.max(1, nextPlayers['player-1'].actionsRemaining || 3) };
+        setActivePlayerRole('player-1');
+      }
+      if (ids.indexOf(myRole) >= count) {
+        setMyRoleState('player-1');
+      }
+      setPendingToolInstall(null);
     } else {
       ids.slice(old, count).forEach(id => {
         const handCards = deck.slice(0, 5);
@@ -884,6 +985,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
     }
     setMainDeck(deck);
+    setToolDiscard(tDiscard);
     setProgramDeck(pDeck);
     setProgramDiscard(pDiscard);
     setPlayers(nextPlayers);
@@ -943,7 +1045,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     return init;
   })());
 
-  const setMyRole = (role: PlayerRoleId) => {
+  const setMyRole = (role: PlayerRoleId, force: boolean = false) => {
+    // Em partidas online (LAN), impede troca indevida de assento fora do fluxo inicial de entrada na sala
+    if (!force && (gameMode === 'lan' || Boolean(roomCode))) {
+      return;
+    }
+    setPendingToolInstall(null);
     setMyRoleState(role);
   };
 
@@ -1033,7 +1140,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setProgramDeck(fresh.programDeck);
     setProgramDiscard([]);
     setDeployedExploits([]);
-    setBountyLedger([]);
+    clearBountyLedger();
     setActiveRoundEvents([]);
     setCurrentTurn(1);
     setActivePlayerRole('player-1');
@@ -1044,13 +1151,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setPatchAlertModal(false);
     setIsDiceModalOpen(false);
     setGameWinner(null);
+    updateTargetHitRound(null);
+    queuedDeckPeeksRef.current = [];
+    postThroneEventDecksRef.current = null;
+    pendingDeferredEventRef.current = null;
     setAwaitingProgramPick(false);
     setProgramPickReason(null);
     setDuelRotationsRemaining(0);
     setPendingTurnAdvance(false);
     setPendingToolInstall(null);
     setToolInstalledThisTurn(false);
-    setFreeToolInstallAvailable(false);
     setExploitsPlayedThisTurn(0);
     setFreeExploitDeploysRemaining(0);
     setPhishingUsedThisTurn(false);
@@ -1059,6 +1169,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setLastEventResolutionSummary(null);
     setPendingTargetedEvent(null);
     setPendingDeckPeek(null);
+    setAlertQueue([]);
     const emptyM = createEmptyMetrics();
     playerMetricsRef.current = emptyM;
     auditLogsRef.current = [fresh.initialAuditLog];
@@ -1150,7 +1261,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setProgramDeck(fresh.programDeck);
     setProgramDiscard([]);
     setDeployedExploits([]);
-    setBountyLedger([]);
+    clearBountyLedger();
     setActiveRoundEvents([]);
     setCurrentTurn(1);
     setActivePlayerRole('player-1');
@@ -1163,13 +1274,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setPatchAlertModal(false);
     setIsDiceModalOpen(false);
     setGameWinner(null);
+    updateTargetHitRound(null);
+    queuedDeckPeeksRef.current = [];
+    postThroneEventDecksRef.current = null;
+    pendingDeferredEventRef.current = null;
     setAwaitingProgramPick(false);
     setProgramPickReason(null);
     setDuelRotationsRemaining(0);
     setPendingTurnAdvance(false);
     setPendingToolInstall(null);
     setToolInstalledThisTurn(false);
-    setFreeToolInstallAvailable(false);
     setExploitsPlayedThisTurn(0);
     setFreeExploitDeploysRemaining(0);
     setPhishingUsedThisTurn(false);
@@ -1178,6 +1292,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setLastEventResolutionSummary(null);
     setPendingTargetedEvent(null);
     setPendingDeckPeek(null);
+    setAlertQueue([]);
     const emptyM = createEmptyMetrics();
     playerMetricsRef.current = emptyM;
     auditLogsRef.current = [fresh.initialAuditLog];
@@ -1208,10 +1323,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       programDeck: fresh.programDeck,
       programDiscard: [],
       activeRoundEvents: [],
+      bountyLedger: [],
       auditLogs: [fresh.initialAuditLog],
       playerMetrics: emptyM,
       activePlayerRole: 'player-1',
       currentTurn: 1,
+      targetHitRound: null,
       playerCount: targetCount
     });
   };
@@ -1230,10 +1347,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     programDeck,
     programDiscard,
     activeRoundEvents,
+    bountyLedger,
     auditLogs,
     playerMetrics,
     activePlayerRole,
     currentTurn,
+    targetHitRound,
     playerCount,
     myRole,
     roomCode,
@@ -1255,10 +1374,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       programDeck,
       programDiscard,
       activeRoundEvents,
+      bountyLedger,
       auditLogs,
       playerMetrics,
       activePlayerRole,
       currentTurn,
+      targetHitRound,
       playerCount,
       myRole,
       roomCode,
@@ -1278,10 +1399,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     programDeck,
     programDiscard,
     activeRoundEvents,
+    bountyLedger,
     auditLogs,
     playerMetrics,
     activePlayerRole,
     currentTurn,
+    targetHitRound,
     playerCount,
     myRole,
     roomCode,
@@ -1342,6 +1465,18 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (Array.isArray(payload.programDeck)) setProgramDeck(payload.programDeck);
       if (Array.isArray(payload.programDiscard)) setProgramDiscard(payload.programDiscard);
       if (Array.isArray(payload.activeRoundEvents)) setActiveRoundEvents(payload.activeRoundEvents);
+      if (Array.isArray(payload.bountyLedger)) {
+        const map = new Map<string, BountyTransaction>();
+        [...bountyLedgerRef.current, ...payload.bountyLedger].forEach((tx: BountyTransaction) => {
+          if (tx && tx.id) map.set(tx.id, tx);
+        });
+        const mergedLedger = Array.from(map.values());
+        bountyLedgerRef.current = mergedLedger;
+        setBountyLedger(mergedLedger);
+      }
+      if (payload.targetHitRound !== undefined) {
+        updateTargetHitRound(typeof payload.targetHitRound === 'number' ? payload.targetHitRound : null);
+      }
       if (Array.isArray(payload.auditLogs)) {
         const merged = mergeAuditLogs(auditLogsRef.current, payload.auditLogs);
         auditLogsRef.current = merged;
@@ -1379,6 +1514,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         }
       } else if (msg.actionType === 'END_TURN') {
+        const prevActive = latestStateRef.current.activePlayerRole;
+        const myCurrentRole = latestStateRef.current.myRole;
         if (msg.payload.activePlayerRole) setActivePlayerRole(msg.payload.activePlayerRole);
         if (msg.payload.currentTurn) setCurrentTurn(msg.payload.currentTurn);
         if (msg.payload.players) setPlayers(msg.payload.players);
@@ -1386,12 +1523,22 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         if (msg.payload.programMarket) setProgramMarket(msg.payload.programMarket);
         if (typeof msg.payload.playerCount === 'number') setPlayerCountRaw(msg.payload.playerCount);
         applyRemoteDecksAndLogs(msg.payload);
+        setPendingToolInstall(null);
         setToolInstalledThisTurn(false);
-        setFreeToolInstallAvailable(false);
         setExploitsPlayedThisTurn(0);
         setFreeExploitDeploysRemaining(0);
         setPhishingUsedThisTurn(false);
         setRecycledThisTurn(false);
+        if (msg.payload.activePlayerRole === myCurrentRole && prevActive !== myCurrentRole) {
+          const nextRoundNum = msg.payload.currentTurn || latestStateRef.current.currentTurn;
+          soundFx.playScan();
+          enqueueAlert({
+            id: `turn-${Date.now()}`,
+            title: `🟢 Sua Vez de Jogar! (Rodada ${nextRoundNum}/10)`,
+            message: `Você recebeu 3 Pontos de Ação (AP). Confira seu Programa Alvo e sua mão para jogar!`,
+            type: 'positive'
+          });
+        }
       } else if (msg.actionType === 'STATE_SYNC') {
         if (msg.payload.deployedExploits) setDeployedExploits(msg.payload.deployedExploits);
         if (msg.payload.programMarket) setProgramMarket(msg.payload.programMarket);
@@ -1432,12 +1579,17 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         const { title, message, targetRole, type } = (msg.payload || {}) as { title?: string; message?: string; targetRole?: string; type?: 'alert' | 'info' | 'positive' };
         const myCurrentRole = latestStateRef.current.myRole;
         if (!targetRole || targetRole === myCurrentRole || targetRole === 'all') {
-          soundFx.playPatchDeployedAlarm();
-          setIncomingAlertNotification({
-            id: String(Date.now()),
+          const resolvedType = type || 'alert';
+          if (resolvedType === 'alert') {
+            soundFx.playPatchDeployedAlarm();
+          } else {
+            soundFx.playScan();
+          }
+          enqueueAlert({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             title: title || 'Alerta de Evento',
             message: message || '',
-            type: type || 'alert'
+            type: resolvedType
           });
         }
       } else if (msg.actionType === 'GAME_OVER') {
@@ -1486,10 +1638,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
             programDeck: currentRef.programDeck,
             programDiscard: currentRef.programDiscard,
             activeRoundEvents: currentRef.activeRoundEvents,
+            bountyLedger: currentRef.bountyLedger,
             auditLogs: auditLogsRef.current,
             playerMetrics: playerMetricsRef.current,
             activePlayerRole: currentRef.activePlayerRole,
             currentTurn: currentRef.currentTurn,
+            targetHitRound: targetHitRoundRef.current,
             playerCount: currentRef.playerCount
           });
         }
@@ -1536,7 +1690,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         setProgramDeck(msg.payload.programDeck || fresh.programDeck);
         setProgramDiscard([]);
         setDeployedExploits([]);
-        setBountyLedger([]);
+        clearBountyLedger();
         setActiveRoundEvents([]);
         setCurrentTurn(1);
         setActivePlayerRole('player-1');
@@ -1547,13 +1701,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         setPatchAlertModal(false);
         setIsDiceModalOpen(false);
         setGameWinner(null);
+        updateTargetHitRound(null);
+        queuedDeckPeeksRef.current = [];
+        postThroneEventDecksRef.current = null;
+        pendingDeferredEventRef.current = null;
         setAwaitingProgramPick(false);
         setProgramPickReason(null);
         setDuelRotationsRemaining(0);
         setPendingTurnAdvance(false);
         setPendingToolInstall(null);
         setToolInstalledThisTurn(false);
-        setFreeToolInstallAvailable(false);
         setExploitsPlayedThisTurn(0);
         setFreeExploitDeploysRemaining(0);
         setPhishingUsedThisTurn(false);
@@ -1569,6 +1726,13 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         setPlayerMetrics(emptyM);
         setAuditLogs([initLog]);
         setLogs([`[SETUP] ${initLog.details}`]);
+        soundFx.playScan();
+        enqueueAlert({
+          id: `reset-${Date.now()}`,
+          title: '🔄 Nova Partida Iniciada pelo Host',
+          message: 'Novos arquétipos, programas e cartas foram distribuídos na mesa. Boa sorte!',
+          type: 'info'
+        });
       } else if (msg.actionType === 'ROOM_CLOSED') {
         supabaseSync.leaveRoom();
         setRoomCode(null);
@@ -1605,6 +1769,33 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     return getVulnFlatValue(card) / 1000;
   };
 
+  // Checa se algum jogador ativo atingiu $40.000 (ativa Equal Turns em Report, Eventos ou Tools)
+  const checkFortyKOnPlayers = (
+    playersMap: Record<PlayerRoleId, PlayerState>,
+    roundVal: number
+  ) => {
+    if (targetHitRoundRef.current !== null) return;
+    const activeIds: PlayerRoleId[] = (['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'] as PlayerRoleId[]).slice(0, playerCount);
+    const hitter = activeIds.map(id => playersMap[id]).find(p => p && p.score >= 40000);
+    if (hitter) {
+      updateTargetHitRound(roundVal);
+      recordAudit(
+        'REPORT',
+        `🎯 META DE $40.000 ATINGIDA POR ${hitter.name}!`,
+        `${hitter.name} atingiu $${hitter.score.toLocaleString('pt-BR')}! Regra de Equal Turns ativada: a Rodada ${roundVal} será jogada até o fim para igualdade de turnos.`,
+        hitter,
+        'EXECUTED',
+        roundVal
+      );
+      triggerEventAlert(
+        '🎯 Meta de $40.000 Atingida!',
+        `${hitter.name} atingiu $${hitter.score.toLocaleString('pt-BR')}! A Rodada ${roundVal} é a RODADA FINAL: jogue até o fim para definir o grande campeão!`,
+        'all',
+        'alert'
+      );
+    }
+  };
+
   // ─────────────────────────────────────────────────────────────────────────────
   // MOTOR DE RESOLUÇÃO DOS 24 EVENTOS CANÔNICOS (V1.4 SEÇÃO 07)
   // ─────────────────────────────────────────────────────────────────────────────
@@ -1639,11 +1830,33 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     const authorPlayer = nextPlayers[authorRole];
     const safeguardsBlocked = nextRoundEvents.some(re => re.id === 'evt-15');
 
-    // Helper para checar se um jogador alvo tem Interceptor Pro (T-09) ou CVE Protection
+    // Helper para aplicar efeitos de "próximo turno" sem que finalizeTurnAdvance apague o efeito do autor no mesmo turno
+    const applyTurnStatusFlag = (
+      targetId: PlayerRoleId,
+      activeKey: 'noExploitNextTurn' | 'noReportNextTurn' | 'noToolsNextTurn' | 'scopeExpansionNextTurn' | 'noReconNextTurn',
+      pendingKey: 'pendingNoExploit' | 'pendingNoReport' | 'pendingNoTools' | 'pendingScopeExpansion' | 'pendingNoRecon'
+    ) => {
+      const target = nextPlayers[targetId];
+      if (!target) return;
+      if (targetId === authorRole) {
+        nextPlayers[targetId] = {
+          ...target,
+          statusEffects: { ...target.statusEffects, [pendingKey]: true }
+        };
+      } else {
+        nextPlayers[targetId] = {
+          ...target,
+          statusEffects: { ...target.statusEffects, [activeKey]: true }
+        };
+      }
+    };
+
+    // Helper para checar se um jogador alvo tem Pentester, Social Engineer (só eventos individuais!), CVE Protection ou Interceptor Pro (T-09)
     const checkNegativeEventDefense = (
       targetId: PlayerRoleId,
       canUseCve: boolean,
-      canPentesterBlock: boolean
+      canPentesterBlock: boolean,
+      allowSocialRedirect: boolean = true
     ): { blocked: boolean; reason?: string; redirectedTo?: PlayerRoleId } => {
       const target = nextPlayers[targetId];
       if (!target) return { blocked: false };
@@ -1656,24 +1869,29 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         return { blocked: true, reason };
       }
 
-      // 2. Social Engineer: Caos Redirecionado (1x por rodada em eventos individuais negativos)
+      // 2. Social Engineer: Caos Redirecionado (1x por rodada — SOMENTE em eventos individuais negativos, Manual §06)
       if (
+        allowSocialRedirect &&
         target.archetype.id === 'social-engineer' &&
         !target.statusEffects?.redirectUsedThisRound &&
         activeIds.length > 1
       ) {
         const otherOpponents = activeIds.filter(id => id !== targetId);
         if (otherOpponents.length > 0) {
-          // Em 2 jogadores, redireciona de volta para o autor! Em 3+, prioriza um oponente diferente do autor ou o próprio autor
           const redirected = otherOpponents.find(id => id !== authorRole) || otherOpponents[0];
           nextPlayers[targetId] = {
             ...target,
             statusEffects: { ...target.statusEffects, redirectUsedThisRound: true }
           };
           bumpMetric(targetId, m => ({ archetypeTriggers: m.archetypeTriggers + 1 }));
-          const reason = `🎭 Caos Redirecionado! ${target.name} redirecionou o evento [${eventCard.name}] para ${nextPlayers[redirected].name}!`;
-          recordAudit('ARCHETYPE', 'Caos Redirecionado (Social Engineer)', reason, target, 'EXECUTED');
-          triggerEventAlert('🎭 Caos Redirecionado!', reason, 'all', 'alert');
+          const redirectMsg = `🎭 Caos Redirecionado! ${target.name} redirecionou o evento [${eventCard.name}] para ${nextPlayers[redirected].name}!`;
+          recordAudit('ARCHETYPE', 'Caos Redirecionado (Social Engineer)', redirectMsg, target, 'EXECUTED');
+          triggerEventAlert('🎭 Caos Redirecionado!', redirectMsg, 'all', 'alert');
+          // Verifica se o novo alvo redirecionado possui defesa própria (sem permitir novo redirecionamento em loop)
+          const redirectedDef = checkNegativeEventDefense(redirected, canUseCve, canPentesterBlock, false);
+          if (redirectedDef.blocked) {
+            return { blocked: true, reason: `${redirectMsg} | ${redirectedDef.reason}`, redirectedTo: redirected };
+          }
           return { blocked: false, redirectedTo: redirected };
         }
       }
@@ -1716,16 +1934,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     // Verifica eventos que exigem escolha de 1 oponente (evt-02, evt-04, evt-14)
     if (!explicitTargetId && (eId === 'evt-02' || eId === 'evt-04' || eId === 'evt-14')) {
-      let candidateIds = activeIds.filter(id => {
+      const candidateIds = activeIds.filter(id => {
         if (id === authorRole) return false;
         if (eId === 'evt-02') return nextExploits.some(e => e.playerId === id);
         if (eId === 'evt-14') return nextPlayers[id].hand.length > 0;
         return true;
       });
-      // Fallback evt-02 (Duplicate Report!): se nenhum oponente tiver vuln na mesa, qualquer oponente com cartas na mão é elegível (descarta 1 carta da mão)
-      if (eId === 'evt-02' && candidateIds.length === 0) {
-        candidateIds = activeIds.filter(id => id !== authorRole && nextPlayers[id].hand.length > 0);
-      }
 
       if (candidateIds.length > 1) {
         setPendingTargetedEvent({
@@ -1748,6 +1962,18 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     let summary = '';
     let status: AuditLogEntry['status'] = 'EXECUTED';
+    const newLedgerEntries: BountyTransaction[] = [];
+    const pushLedgerTx = (playerId: PlayerRoleId, type: BountyTransaction['type'], description: string, amount: number, mathBreakdown: string) => {
+      newLedgerEntries.push({
+        id: `evt-${eId}-${playerId}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        playerId,
+        turn: currentTurn,
+        type,
+        description,
+        amount,
+        mathBreakdown
+      });
+    };
 
     switch (eId) {
       // evt-01: Blue Team Hunt! (Todos descartam a vuln de maior CVSS na mesa; quem estiver com a mesa vazia não sofre efeito)
@@ -1759,7 +1985,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           activeIds.forEach(rId => {
             const pExp = nextExploits.filter(e => e.playerId === rId);
             if (pExp.length === 0) return;
-            const def = checkNegativeEventDefense(rId, false, false);
+            const def = checkNegativeEventDefense(rId, false, false, false);
             if (def.blocked) {
               keptExploits.push(...pExp);
               logsParts.push(def.reason!);
@@ -1833,10 +2059,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           break;
         }
         const tPlayer = nextPlayers[targetId];
-        nextPlayers[targetId] = {
-          ...tPlayer,
-          statusEffects: { ...tPlayer.statusEffects, noExploitNextTurn: true }
-        };
+        applyTurnStatusFlag(targetId, 'noExploitNextTurn', 'pendingNoExploit');
         summary = `${tPlayer.name} está impedido de realizar a ação EXPLOIT no seu próximo turno!`;
         if (targetId !== authorRole) {
           triggerEventAlert('⛔ Out of Scope!', `${authorPlayer.name} redirecionou Out of Scope!: você está impedido de realizar EXPLOIT no próximo turno!`, targetId, 'alert');
@@ -1857,13 +2080,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         const tPlayer = nextPlayers[targetId];
         if (tPlayer.score >= 1500) {
           nextPlayers[targetId] = { ...tPlayer, score: tPlayer.score - 1500 };
+          pushLedgerTx(targetId, 'Penalty', `Legal Threat! (evt-04) - ${tPlayer.name}`, -1500, 'Honorários advocatícios (-$1.500)');
           summary = `⚖️ ${tPlayer.name} pagou -$1.500 de honorários advocatícios (saldo: $${(tPlayer.score - 1500).toLocaleString('pt-BR')}) para não perder o Report!`;
           triggerEventAlert('⚖️ Legal Threat!', `${authorPlayer.name} acionou Legal Threat!: você pagou -$1.500 de honorários!`, targetId, 'alert');
         } else {
-          nextPlayers[targetId] = {
-            ...tPlayer,
-            statusEffects: { ...tPlayer.statusEffects, noReportNextTurn: true }
-          };
+          applyTurnStatusFlag(targetId, 'noReportNextTurn', 'pendingNoReport');
           summary = `⚖️ ${tPlayer.name} não tinha $1.500 e ficou impedido de realizar REPORT no próximo turno!`;
           triggerEventAlert('⚖️ Legal Threat!', `${authorPlayer.name} acionou Legal Threat!: você está impedido de realizar REPORT no próximo turno!`, targetId, 'alert');
         }
@@ -1881,11 +2102,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           break;
         }
         const tPlayer = nextPlayers[targetId];
-        nextPlayers[targetId] = {
-          ...tPlayer,
-          statusEffects: { ...tPlayer.statusEffects, noToolsNextTurn: true }
-        };
+        applyTurnStatusFlag(targetId, 'noToolsNextTurn', 'pendingNoTools');
         summary = `⏳ ${tPlayer.name} está impedido de instalar ou ativar Tools no próximo turno!`;
+        if (targetId !== authorRole) {
+          triggerEventAlert('⏳ Triage Delay!', `${authorPlayer.name} redirecionou Triage Delay!: você está impedido de instalar ou ativar Tools no próximo turno!`, targetId, 'alert');
+        }
         break;
       }
 
@@ -1893,8 +2114,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       case 'evt-06': {
         activeIds.forEach(rId => {
           nextPlayers[rId] = { ...nextPlayers[rId], score: nextPlayers[rId].score + 1500 };
+          pushLedgerTx(rId, 'Event', `Bug Bounty Mediation (evt-06)`, 1500, 'Acordo coletivo: +$1.500');
         });
         summary = `Todos os ${activeIds.length} jogadores ativos receberam +$1.500 na Bounty Track!`;
+        triggerEventAlert('💰 Bug Bounty Mediation!', `${authorPlayer.name} sacou Bug Bounty Mediation: todos os jogadores receberam +$1.500 na Bounty Track!`, 'all', 'positive', true);
         break;
       }
 
@@ -1907,11 +2130,17 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
             nextToolDiscard = nextToolDiscard.slice(0, -1);
             nextPlayers[lowest.id] = { ...lowest, hand: [...lowest.hand, rescued] };
             summary = `${lowest.name} (menor saldo) resgatou a Tool [${rescued.name}] da pilha de descarte para a mão!`;
+            if (lowest.id !== authorRole) {
+              triggerEventAlert('🧰 Zero Day Disclosure!', `${authorPlayer.name} sacou Zero Day Disclosure: por ter o menor saldo, você resgatou [${rescued.name}] para a sua mão!`, lowest.id, 'positive');
+            }
           } else if (nextTools.length > 0) {
             const fallbackTool = nextTools[0];
             nextTools = nextTools.slice(1);
             nextPlayers[lowest.id] = { ...lowest, hand: [...lowest.hand, fallbackTool] };
             summary = `Pilha de descarte vazia: ${lowest.name} (menor saldo) recebeu [${fallbackTool.name}] do Tool Deck!`;
+            if (lowest.id !== authorRole) {
+              triggerEventAlert('🧰 Zero Day Disclosure!', `${authorPlayer.name} sacou Zero Day Disclosure: você recebeu [${fallbackTool.name}] do Tool Deck!`, lowest.id, 'positive');
+            }
           } else {
             summary = `${lowest.name} tinha o menor saldo, mas não havia Tools disponíveis para resgate.`;
           }
@@ -1922,10 +2151,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       // evt-08: Scope Expansion! (Autor ignora restrições de escopo no próximo turno)
       case 'evt-08': {
         const p = nextPlayers[authorRole];
-        nextPlayers[authorRole] = {
-          ...p,
-          statusEffects: { ...p.statusEffects, scopeExpansionNextTurn: true }
-        };
+        applyTurnStatusFlag(authorRole, 'scopeExpansionNextTurn', 'pendingScopeExpansion');
         summary = `🌐 ${p.name} poderá baixar qualquer vulnerabilidade ignorando o escopo do programa no próximo turno!`;
         break;
       }
@@ -1949,6 +2175,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
               nextPlayers[rId] = { ...p, score: p.score + comp };
               nextDiscard.push(...pExp.map(e => e.card));
               parts.push(`${p.name}: +$${comp.toLocaleString('pt-BR')} (${pExp.length} vuln)`);
+              pushLedgerTx(rId, 'Event', `Public Disclosure! (evt-09)`, comp, `Indenização de ${pExp.length} vuln(s): +$${comp.toLocaleString('pt-BR')}`);
+              if (rId !== authorRole) {
+                triggerEventAlert('📢 Public Disclosure!', `${authorPlayer.name} sacou Public Disclosure!: suas ${pExp.length} vulnerabilidade(s) na mesa foram descartadas com indenização de +$${comp.toLocaleString('pt-BR')}!`, rId, 'info');
+              }
             }
           });
           nextExploits = [];
@@ -1973,6 +2203,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         ];
         summary = `Ativo na mesa por 1 volta completa: todo Report bem-sucedido ganha +$1.500 extras!`;
+        triggerEventAlert('💸 Bounty Increase! (+$1.5k)', `${authorPlayer.name} ativou Bounty Increase!: todo Report bem-sucedido nesta volta recebe +$1.500 de bônus!`, 'all', 'positive', true);
         break;
       }
 
@@ -1989,6 +2220,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         ];
         summary = `Filtro WAF ativo por 1 volta completa: vulnerabilidades da classe INJ estão bloqueadas!`;
+        triggerEventAlert('🛡️ WAF Deployed! (Sem INJ)', `${authorPlayer.name} ativou WAF Deployed!: vulnerabilidades da classe INJ estão bloqueadas por 1 rodada!`, 'all', 'alert', true);
         break;
       }
 
@@ -2031,12 +2263,15 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
             });
             nextExploits = [...nextExploits.filter(e => e.playerId !== targetId), ...keptForLeader];
             summary = `${tPlayer.name} (Líder) teve o alvo trocado para [${newProg.name}]! ${removedNames.length > 0 ? `Exploits fora de escopo descartados: ${removedNames.join(', ')}.` : 'Seus exploits continuaram no escopo.'}`;
+            if (targetId !== authorRole) {
+              triggerEventAlert('🌐 DNS Hijack!', `${authorPlayer.name} disparou DNS Hijack!: seu programa foi trocado para [${newProg.name}]! ${removedNames.length > 0 ? `Descartados fora de escopo: ${removedNames.join(', ')}.` : ''}`, targetId, 'alert');
+            }
           }
         }
         break;
       }
 
-      // evt-13: Responsible Disclosure! (Todos c/ vulns na mesa fazem 1 Report imediato sem dados)
+      // evt-13: Responsible Disclosure! (Todos c/ vulns na mesa fazem 1 Report imediato sem dados — com bônus completos de arquétipo/Tools/Reputação/Marcos, sem Tool nem Evento)
       case 'evt-13': {
         const parts: string[] = [];
         activeIds.forEach(rId => {
@@ -2045,7 +2280,119 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (pExp.length > 0) {
             const vulnSum = pExp.reduce((s, e) => s + getVulnFlatValue(e.card), 0);
             const progBonus = p.activeProgram?.flatBountyBonus || 0;
-            const total = vulnSum + progBonus;
+            let total = vulnSum + progBonus;
+            const breakdown: string[] = [`Vulns: $${vulnSum}`, `Prog: +$${progBonus}`];
+
+            // Arquétipos
+            let archDelta = 0;
+            if (p.archetype.id === 'the-pentester') {
+              const distinctClasses = new Set(pExp.map(e => e.card.vulnClass || e.card.rarity)).size;
+              if (distinctClasses >= 3) { archDelta += 1000; breakdown.push('Pentester (3 classes): +$1000'); }
+              else if (distinctClasses === 2) { archDelta += 500; breakdown.push('Pentester (2 classes): +$500'); }
+            }
+            if (p.archetype.id === 'bug-hunter' && pExp.length > 1) {
+              const extra = (pExp.length - 1) * 500;
+              archDelta += extra;
+              breakdown.push(`Bug Hunter (${pExp.length} vulns): +$${extra}`);
+            }
+            if (p.archetype.id === 'the-old-guard') {
+              const epicLegCount = pExp.filter(e => e.card.rarity === 'Epic' || e.card.rarity === 'Legendary').length;
+              if (epicLegCount > 0) {
+                const extra = epicLegCount * 500;
+                archDelta += extra;
+                breakdown.push(`Old Guard: +$${extra}`);
+              }
+            }
+            if (p.archetype.id === 'red-teamer') {
+              archDelta -= 1000;
+              breakdown.push('Red Teamer: -$1000');
+            }
+            total = Math.max(0, total + archDelta);
+
+            // Tools Passivas de Report (T-02 DOM Inspector, T-12 Token Cracker, T-03 Echo Beacon)
+            const domCount = countPlayerTool(p, 'T-02');
+            const xssCount = pExp.filter(e => e.card.vulnClass === 'XSS').length;
+            if (domCount > 0 && xssCount > 0) {
+              const b = domCount * xssCount * 500;
+              total += b;
+              breakdown.push(`DOM Inspector: +$${b}`);
+            }
+            const tcCount = countPlayerTool(p, 'T-12');
+            const authCount = pExp.filter(e => e.card.vulnClass === 'AUTH').length;
+            if (tcCount > 0 && authCount > 0) {
+              const b = tcCount * authCount * 500;
+              total += b;
+              breakdown.push(`Token Cracker: +$${b}`);
+            }
+
+            // Bônus Crítico (#INJ-13, #BL-8) + Eventos de Bônus (evt-10, Hall of Fame)
+            const critCount = pExp.filter(e => {
+              const cid = (e.card.canonicalId || e.card.id).toUpperCase();
+              return cid === 'INJ-13' || cid === 'BL-8';
+            }).length;
+            if (critCount > 0) {
+              total += critCount * 1000;
+              breakdown.push(`Bônus Crítico: +$${critCount * 1000}`);
+            }
+            if (nextRoundEvents.some(re => re.id === 'evt-10')) {
+              total += 1500;
+              breakdown.push('Bounty Increase!: +$1500');
+            }
+            if (p.statusEffects?.hallOfFameBonus) {
+              total += p.statusEffects.hallOfFameBonus;
+              breakdown.push(`Hall of Fame: +$${p.statusEffects.hallOfFameBonus}`);
+            }
+
+            let nextHand = [...p.hand];
+            const echoCount = countPlayerTool(p, 'T-03');
+            if (echoCount > 0 && pExp.some(e => e.card.vulnClass === 'SSRF' || e.card.isNoisy)) {
+              const poppedEcho = popCardsFromMainDeck(echoCount, nextMain, nextDiscard);
+              nextMain = poppedEcho.nextMain;
+              nextDiscard = poppedEcho.nextDiscard;
+              nextHand.push(...poppedEcho.drawn);
+            }
+
+            // Reputação (Épica/Lendária + Bug Hunter 3 vulns)
+            let repGain = pExp.some(e => e.card.rarity === 'Epic' || e.card.rarity === 'Legendary') ? 1 : 0;
+            if (p.archetype.id === 'bug-hunter' && pExp.length === 3) repGain += 1;
+
+            let nextScore = p.score + total;
+            let alertDelta = 0;
+            let gainedFreeTool = false;
+
+            // Casas Especiais da Bounty Track ao parar exatamente no marco
+            const hitM = BOUNTY_MILESTONES.find(m => m.value === nextScore);
+            if (hitM) {
+              if (hitM.value === 4500) repGain += 1;
+              else if (hitM.value === 9000 || hitM.value === 38000) alertDelta += 1;
+              else if (hitM.value === 13500) {
+                repGain += 1;
+                const poppedM = popCardsFromMainDeck(1, nextMain, nextDiscard);
+                nextMain = poppedM.nextMain;
+                nextDiscard = poppedM.nextDiscard;
+                nextHand.push(...poppedM.drawn);
+              } else if (hitM.value === 19000) {
+                alertDelta += 1;
+                if (nextHand.length > 0) {
+                  const poppedCard = nextHand.pop()!;
+                  if (poppedCard.type === 'tool') nextToolDiscard.push(poppedCard);
+                  else nextDiscard.push(poppedCard);
+                }
+              } else if (hitM.value === 24500) gainedFreeTool = true;
+              else if (hitM.value === 29000) { repGain += 1; alertDelta -= 1; }
+              else if (hitM.value === 33500) nextScore = 32000;
+              breakdown.push(`Casa ${hitM.label}`);
+            }
+
+            let nextAlerts = Math.max(0, p.alertaTokens + alertDelta);
+            let alertFine = 0;
+            if (nextAlerts >= 2) {
+              alertFine = 2000;
+              nextAlerts = 0;
+              nextScore = Math.max(0, nextScore - 2000);
+              breakdown.push('Multa 2🐞: -$2000');
+            }
+
             nextDiscard.push(...pExp.map(e => e.card));
 
             // Repõe imediatamente o programa do jogador a partir do deck para não deixá-lo sem programa
@@ -2059,8 +2406,32 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
                 nextProgDiscard = popped.nextDiscard;
               }
             }
-            nextPlayers[rId] = { ...p, score: p.score + total, activeProgram: replacementProg };
+            nextPlayers[rId] = {
+              ...p,
+              score: nextScore,
+              hand: nextHand,
+              reputacaoTokens: p.reputacaoTokens + repGain,
+              alertaTokens: nextAlerts,
+              activeProgram: replacementProg,
+              statusEffects: {
+                ...p.statusEffects,
+                hallOfFameBonus: undefined,
+                freeToolInstallReady: Boolean(p.statusEffects?.freeToolInstallReady || gainedFreeTool)
+              }
+            };
+            bumpMetric(rId, m => ({
+              reportsCompleted: m.reportsCompleted + 1,
+              totalBountyEarned: m.totalBountyEarned + total,
+              archetypeTriggers: archDelta !== 0 ? m.archetypeTriggers + 1 : m.archetypeTriggers,
+              archetypeBountyBonus: m.archetypeBountyBonus + archDelta,
+              alertsReceived: alertDelta > 0 ? m.alertsReceived + alertDelta : m.alertsReceived,
+              criticalAlarmPenalties: alertFine > 0 ? m.criticalAlarmPenalties + 1 : m.criticalAlarmPenalties
+            }));
+            pushLedgerTx(rId, 'Report', `Responsible Disclosure! (evt-13) em ${p.activeProgram?.name || 'Alvo'}`, total - alertFine, breakdown.join(' | '));
             parts.push(`${p.name} reportou ${pExp.length} vuln(s) (+$${total.toLocaleString('pt-BR')})`);
+            if (rId !== authorRole) {
+              triggerEventAlert('📄 Responsible Disclosure!', `${authorPlayer.name} ativou Responsible Disclosure!: suas ${pExp.length} vuln(s) foram liquidadas sem dados por +$${total.toLocaleString('pt-BR')}! Novo alvo: [${replacementProg?.name || '-'}].`, rId, 'positive');
+            }
           }
         });
         nextExploits = [];
@@ -2092,7 +2463,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           ...tPlayer,
           hand: tPlayer.hand.filter(c => !dropIds.has(c.id))
         };
-        nextDiscard.push(...toDrop);
+        toDrop.forEach(c => {
+          if (c.type === 'tool') nextToolDiscard.push(c);
+          else nextDiscard.push(c);
+        });
         summary = `🍯 ${tPlayer.name} caiu no Honeypot e descartou ${toDrop.length} carta(s) aleatória(s) da mão: [${toDrop.map(c => c.name).join(', ')}]!`;
         triggerEventAlert('🍯 Honeypot Triggered!', `${authorPlayer.name} acionou Honeypot!: você descartou [${toDrop.map(c => c.name).join(', ')}] da sua mão!`, targetId, 'alert');
         break;
@@ -2111,6 +2485,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         ];
         summary = `Cartas de Defesa (Safeguard: Bypass e CVE Protection) estão bloqueadas por 1 rodada completa!`;
+        triggerEventAlert('⏳ CVE Assignment Delayed!', `${authorPlayer.name} ativou CVE Assignment Delayed!: Cartas Safeguard (Bypass e CVE) estão bloqueadas por 1 rodada!`, 'all', 'alert', true);
         break;
       }
 
@@ -2122,7 +2497,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           activeIds.forEach(rId => {
             const pExp = nextExploits.filter(e => e.playerId === rId);
             if (pExp.length === 0) return;
-            const def = checkNegativeEventDefense(rId, false, false);
+            const def = checkNegativeEventDefense(rId, false, false, false);
             if (def.blocked) {
               kept.push(...pExp);
               parts.push(def.reason!);
@@ -2139,6 +2514,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
             nextDiscard.push(lowestExp.card);
             kept.push(...sorted.slice(1), ...immuneExp);
             parts.push(`${nextPlayers[rId].name} perdeu [${lowestExp.card.name}] da mesa`);
+            if (rId !== authorRole) {
+              triggerEventAlert('💥 Bug Collision!', `${authorPlayer.name} disparou Bug Collision!: sua vulnerabilidade de menor CVSS [${lowestExp.card.name}] foi descartada da mesa!`, rId, 'alert');
+            }
           });
           nextExploits = kept;
           summary = parts.length > 0 ? parts.join(' | ') : 'Nenhuma vulnerabilidade foi afetada.';
@@ -2158,6 +2536,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
             statusEffects: { ...lowest.statusEffects, hallOfFameBonus: (lowest.statusEffects?.hallOfFameBonus || 0) + 1500 }
           };
           summary = `🏆 ${lowest.name} (menor saldo) receberá +$1.500 de bônus no seu próximo Report bem-sucedido!`;
+          if (lowest.id !== authorRole) {
+            triggerEventAlert('🏆 Hall of Fame Update!', `${authorPlayer.name} sacou Hall of Fame Update!: por ter o menor saldo, seu próximo Report bem-sucedido ganhará +$1.500 extras!`, lowest.id, 'positive');
+          }
         }
         break;
       }
@@ -2166,16 +2547,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       case 'evt-18': {
         const parts: string[] = [];
         activeIds.forEach(rId => {
-          const def = checkNegativeEventDefense(rId, false, false);
+          const def = checkNegativeEventDefense(rId, false, false, false);
           if (def.blocked) {
             parts.push(def.reason!);
             return;
           }
-          nextPlayers[rId] = {
-            ...nextPlayers[rId],
-            statusEffects: { ...nextPlayers[rId].statusEffects, noReconNextTurn: true }
-          };
+          applyTurnStatusFlag(rId, 'noReconNextTurn', 'pendingNoRecon');
           parts.push(`${nextPlayers[rId].name} sem Recon`);
+          if (rId !== authorRole) {
+            triggerEventAlert('🛑 Rate Limited!', `${authorPlayer.name} disparou Rate Limited!: você está impedido de realizar a ação Recon (comprar cartas) no seu próximo turno!`, rId, 'alert');
+          }
         });
         summary = `🛑 Rate Limited aplicado: ${parts.join(' | ')}`;
         break;
@@ -2194,6 +2575,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         ];
         summary = `🔐 2FA Enforced ativo por 1 volta completa: vulnerabilidades da classe AUTH estão bloqueadas!`;
+        triggerEventAlert('🔐 2FA Enforced! (Sem AUTH)', `${authorPlayer.name} ativou 2FA Enforced!: vulnerabilidades da classe AUTH estão bloqueadas por 1 rodada!`, 'all', 'alert', true);
         break;
       }
 
@@ -2206,6 +2588,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           nextPlayers[rId] = { ...nextPlayers[rId], hand: [...nextPlayers[rId].hand, ...popped.drawn] };
         });
         summary = `🎪 Todos os ${activeIds.length} jogadores ativos compraram +2 cartas do Main Deck!`;
+        triggerEventAlert('🎪 Bug Bounty Conference!', `${authorPlayer.name} sacou Bug Bounty Conference!: você recebeu +2 cartas novas na sua mão!`, 'all', 'positive', true);
         break;
       }
 
@@ -2223,9 +2606,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         if (hasAllScope) {
           activeIds.forEach(rId => {
             nextPlayers[rId] = { ...nextPlayers[rId], score: nextPlayers[rId].score + 500 };
+            pushLedgerTx(rId, 'Event', `Acquisition! (evt-21)`, 500, 'Programa ALL revelado no mercado: +$500');
           });
         }
         summary = `Mercado renovado para [${nextMarket.map(m => m.name).join(', ')}]. ${hasAllScope ? 'Há programa com escopo ALL: todos ganharam +$500!' : 'Nenhum programa com escopo ALL.'}`;
+        triggerEventAlert('🏢 Acquisition! Mercado Renovado', `${authorPlayer.name} sacou Acquisition!: ${summary}`, 'all', hasAllScope ? 'positive' : 'info', true);
         break;
       }
 
@@ -2235,7 +2620,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         activeIds.forEach(rId => {
           const p = nextPlayers[rId];
           if (p.hand.length === 0) return;
-          const def = checkNegativeEventDefense(rId, false, false);
+          const def = checkNegativeEventDefense(rId, false, false, false);
           if (def.blocked) {
             parts.push(def.reason!);
             return;
@@ -2243,7 +2628,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           const sortedHand = [...p.hand].sort((a, b) => getCardCvssScore(b) - getCardCvssScore(a));
           const highestCard = sortedHand[0];
           nextPlayers[rId] = { ...p, hand: p.hand.filter(c => c.id !== highestCard.id) };
-          nextDiscard.push(highestCard);
+          if (highestCard.type === 'tool') nextToolDiscard.push(highestCard);
+          else nextDiscard.push(highestCard);
           parts.push(`${p.name} descartou [${highestCard.name}]`);
           if (rId !== authorRole) {
             triggerEventAlert('📅 Auditoria de Segurança (evt-22)!', `${authorPlayer.name} disparou Security Audit!: você revelou sua mão e descartou [${highestCard.name}] (CVSS ${getCardCvssScore(highestCard)})!`, rId, 'alert');
@@ -2263,6 +2649,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (popped.drawn[0]) {
             nextPlayers[rId] = { ...nextPlayers[rId], hand: [...nextPlayers[rId].hand, popped.drawn[0]] };
             parts.push(`${nextPlayers[rId].name} recebeu [${popped.drawn[0].name}]`);
+            if (rId !== authorRole) {
+              triggerEventAlert('🎁 Swag Drop!', `${authorPlayer.name} sacou Swag Drop!: você recebeu a Tool [${popped.drawn[0].name}] na sua mão!`, rId, 'positive');
+            }
           }
         });
         summary = `🎁 Swag Drop: ${parts.join(' | ')}`;
@@ -2276,6 +2665,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (nextPlayers[rId].alertaTokens === 0) {
             nextPlayers[rId] = { ...nextPlayers[rId], score: nextPlayers[rId].score + 1500 };
             rewarded.push(nextPlayers[rId].name);
+            pushLedgerTx(rId, 'Event', `Bounty Ético (evt-24)`, 1500, '0 Tokens de Alerta na mesa: +$1.500');
+            if (rId !== authorRole) {
+              triggerEventAlert('🌟 Bounty Ético (+$1.5k)', `${authorPlayer.name} sacou Bounty Ético: por estar com 0 Alertas (🐞), você recebeu +$1.500 na Bounty Track!`, rId, 'positive');
+            }
           }
         });
         summary = rewarded.length > 0
@@ -2301,6 +2694,13 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setLastEventResolutionSummary(summary);
     setPendingTargetedEvent(null);
 
+    const nextLedgerSynced = newLedgerEntries.length > 0
+      ? appendBountyLedger(newLedgerEntries)
+      : bountyLedgerRef.current;
+
+    // Verifica se algum evento com bônus financeiro (evt-06, evt-09, evt-13, evt-21, evt-24) fez alguém atingir $40k
+    checkFortyKOnPlayers(nextPlayers, currentTurn);
+
     recordAudit('EVENT', `Evento #${eventCard.number}: ${eventCard.name}`, summary, authorPlayer, status);
     supabaseSync.broadcast('STATE_SYNC', {
       players: nextPlayers,
@@ -2313,6 +2713,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       programDeck: nextProgDeck,
       programDiscard: nextProgDiscard,
       activeRoundEvents: nextRoundEvents,
+      bountyLedger: nextLedgerSynced,
+      targetHitRound: targetHitRoundRef.current,
       auditLogs: auditLogsRef.current,
       playerMetrics: playerMetricsRef.current
     });
@@ -2352,17 +2754,23 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setPendingTargetedEvent(null);
   };
 
+  const closeDiceModal = () => {
+    setIsDiceModalOpen(false);
+  };
+
   const movePawn = (targetNodeId: string) => setPlayerNodeId(targetNodeId);
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // 1. RECON (Custa 1 AP) -> Compra 2 cartas do Main Deck (3 c/ PortSweep; x2 c/ XSS-10 + DevTools)
+  // 1. RECON (Custa 1 AP) -> Compra 2 cartas do Main Deck (3 c/ PortSweep; +1 c/ XSS-10 + DevTools)
   // ─────────────────────────────────────────────────────────────────────────────
-  const actionVarrer = () => {
-    if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
-    if (currentPlayer.actionsRemaining < 1) { alert('Sem ações restantes!'); return; }
+  const actionVarrer = (): number => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return 0; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return 0; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return 0; }
+    if (currentPlayer.actionsRemaining < 1) { alert('Sem ações restantes!'); return 0; }
     if (currentPlayer.statusEffects?.noReconNextTurn) {
       alert('🛑 Evento Rate Limited! ativo: você está impedido de realizar a ação Recon (comprar cartas) neste turno!');
-      return;
+      return 0;
     }
 
     soundFx.playScan();
@@ -2373,8 +2781,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     );
 
     let drawQty = 2 + portSweepCount;
-    if (devToolsCount > 0 && hasNarcissistMirror) {
-      drawQty *= 2;
+    const vainMirrorTriggered = devToolsCount > 0 && hasNarcissistMirror;
+    if (vainMirrorTriggered) {
+      drawQty += 1;
     }
 
     const popped = popCardsFromMainDeck(drawQty, mainDeck, discardPile);
@@ -2395,37 +2804,43 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       bumpMetric(myRole, m => ({ toolsActivatedOrTriggered: m.toolsActivatedOrTriggered + 1 }));
       recordAudit('TOOL', 'PortSweep (Passiva no Recon)', `${currentPlayer.name} comprou +${portSweepCount} carta(s) extra no Recon graças à Tool PortSweep!`, currentPlayer, 'PASSIVE');
     }
+    if (vainMirrorTriggered) {
+      recordAudit('EXPLOIT', 'Vain Mirror (#XSS-10 + Browser DevTools)', `${currentPlayer.name} comprou +1 carta adicional no Recon pela sinergia Vain Mirror + Browser DevTools!`, currentPlayer, 'PASSIVE');
+    }
     recordAudit('RECON', `Compra de +${popped.drawn.length} Cartas (1 AP)`, `Cartas compradas: [${popped.drawn.map(c => c.name).join(', ')}]. APs restantes: ${currentPlayer.actionsRemaining - 1}/3.`, currentPlayer, 'EXECUTED');
     supabaseSync.broadcast('STATE_SYNC', {
       players: updatedPlayers,
       mainDeck: popped.nextMain,
       discardPile: popped.nextDiscard
     });
+    return popped.drawn.length;
   };
 
   // ─────────────────────────────────────────────────────────────────────────────
   // 2. EXPLOIT (Custa 1 AP; ou 0 AP se bônus SpiderScan / Efeito Dominó ativo)
   // ─────────────────────────────────────────────────────────────────────────────
-  const actionInfiltrar = (cardId: string) => {
-    if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
+  const actionInfiltrar = (cardId: string): boolean => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return false; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return false; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return false; }
     const isFreeBonusDeploy = freeExploitDeploysRemaining > 0;
     if (!isFreeBonusDeploy && currentPlayer.actionsRemaining < 1) {
       alert('Sem ações restantes!');
-      return;
+      return false;
     }
 
     const card = currentPlayer.hand.find(c => c.id === cardId);
-    if (!card || card.type !== 'exploit') return;
+    if (!card || card.type !== 'exploit') return false;
 
     if (!currentPlayer.activeProgram) {
       alert('Selecione primeiro um Programa Corporativo!');
-      return;
+      return false;
     }
 
     const myExploits = deployedExploits.filter(e => e.playerId === myRole);
     if (myExploits.length >= 3) {
       alert('Limite máximo de 3 vulnerabilidades na Zona de Exploits atingido!');
-      return;
+      return false;
     }
 
     const scopeCheck = checkCardScopeV14(
@@ -2438,7 +2853,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (!scopeCheck.inScope) {
       soundFx.playPatchDeployedAlarm();
       alert(`❌ JOGADA INVÁLIDA!\n${scopeCheck.rejectionReason || 'Vulnerabilidade fora de escopo.'}`);
-      return;
+      return false;
     }
 
     soundFx.playClick();
@@ -2465,13 +2880,19 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
 
     // Habilidade Especial: ROTAÇÃO DE MERCADO (#BAC-13 e #CRYPTO-6) -> Ao descer, rotaciona 1 programa do mercado
+    let syncedMarket: ProgramCard[] | undefined;
+    let syncedProgDeck: ProgramCard[] | undefined;
+    let syncedProgDiscard: ProgramCard[] | undefined;
     if ((baseId === 'BAC-13' || baseId === 'CRYPTO-6') && programMarket.length > 0) {
       const popped = popProgramsFromDeck(1, programDeck, programDiscard);
       if (popped.drawn[0]) {
         const replaced = programMarket[0];
-        setProgramDiscard([...popped.nextDiscard, replaced]);
-        setProgramDeck(popped.nextDeck);
-        setProgramMarket([popped.drawn[0], ...programMarket.slice(1)]);
+        syncedProgDiscard = [...popped.nextDiscard, replaced];
+        syncedProgDeck = popped.nextDeck;
+        syncedMarket = [popped.drawn[0], ...programMarket.slice(1)];
+        setProgramDiscard(syncedProgDiscard);
+        setProgramDeck(syncedProgDeck);
+        setProgramMarket(syncedMarket);
         recordAudit('PROGRAM', `Rotação de Mercado (${card.name})`, `Descartou [${replaced.name}] do mercado e revelou [${popped.drawn[0].name}]!`, currentPlayer, 'EXECUTED');
       }
     }
@@ -2505,11 +2926,17 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     supabaseSync.broadcast('STATE_SYNC', {
       players: updatedPlayers,
-      deployedExploits: nextExploits
+      deployedExploits: nextExploits,
+      ...(syncedMarket ? { programMarket: syncedMarket, programDeck: syncedProgDeck, programDiscard: syncedProgDiscard } : {})
     });
+    return true;
   };
 
   const discardCardFromHand = (cardId: string) => {
+    if (!isMyTurn) {
+      alert('Aguarde a sua vez para descartar cartas!');
+      return;
+    }
     const card = currentPlayer.hand.find(c => c.id === cardId);
     if (!card) return;
     soundFx.playClick();
@@ -2518,25 +2945,38 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       ...players,
       [myRole]: { ...currentPlayer, hand: updatedHand }
     };
-    const nextDisc = [...discardPile, card];
+    const routed = routeDiscardedCards([card], discardPile, toolDiscard);
     setPlayers(updatedPlayers);
-    setDiscardPile(nextDisc);
+    setDiscardPile(routed.nextDiscard);
+    setToolDiscard(routed.nextToolDiscard);
     recordAudit('TURN', `Descarte da Mão: ${card.name}`, `${currentPlayer.name} descartou [${card.name}] (${updatedHand.length}/${dynamicMaxHandSize} na mão).`, updatedPlayers[myRole], 'EXECUTED');
 
     supabaseSync.broadcast('STATE_SYNC', {
       players: updatedPlayers,
-      discardPile: nextDisc
+      discardPile: routed.nextDiscard,
+      toolDiscard: routed.nextToolDiscard
     });
 
     if (pendingTurnAdvance && updatedHand.length <= dynamicMaxHandSize) {
       setPendingTurnAdvance(false);
-      finalizeTurnAdvance(updatedPlayers);
+      finalizeTurnAdvance(updatedPlayers, undefined, undefined, undefined, {
+        discardPile: routed.nextDiscard,
+        toolDiscard: routed.nextToolDiscard
+      });
     }
   };
 
   const recycleHandCards = (cardId1: string, cardId2: string) => {
     if (!isMyTurn) {
       alert('Aguarde a sua vez para reciclar cartas!');
+      return;
+    }
+    if (pendingTurnAdvance) {
+      alert('Descarte o excesso de cartas da mão (lixeira) para concluir a passagem de turno!');
+      return;
+    }
+    if (awaitingProgramPick) {
+      alert('Escolha primeiro seu novo Programa Corporativo!');
       return;
     }
     if (recycledThisTurn) {
@@ -2554,10 +2994,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       return;
     }
     soundFx.playScan();
-    let nextDisc = [...discardPile, c1, c2];
-    const popped = popCardsFromMainDeck(1, mainDeck, nextDisc);
+    const routed = routeDiscardedCards([c1, c2], discardPile, toolDiscard);
+    const popped = popCardsFromMainDeck(1, mainDeck, routed.nextDiscard);
     setMainDeck(popped.nextMain);
     setDiscardPile(popped.nextDiscard);
+    setToolDiscard(routed.nextToolDiscard);
     setRecycledThisTurn(true);
     const updatedPlayers: Record<PlayerRoleId, PlayerState> = {
       ...players,
@@ -2570,7 +3011,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     supabaseSync.broadcast('STATE_SYNC', {
       players: updatedPlayers,
       mainDeck: popped.nextMain,
-      discardPile: popped.nextDiscard
+      discardPile: popped.nextDiscard,
+      toolDiscard: routed.nextToolDiscard
     });
     recordAudit('RECON', 'Reciclagem 2:1 (0 AP)', `${currentPlayer.name} descartou [${c1.name}, ${c2.name}] e comprou [${popped.drawn[0]?.name || 'carta'}] (saldo de mão: -1 carta).`, updatedPlayers[myRole], 'EXECUTED');
   };
@@ -2582,66 +3024,77 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   // ─────────────────────────────────────────────────────────────────────────────
   // TOOLS: INSTALAÇÃO (1x/turno pagando 1 carta da mão) & ATIVAÇÃO
   // ─────────────────────────────────────────────────────────────────────────────
-  const moveCardToToolsRack = (cardId: string) => {
-    if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
+  const moveCardToToolsRack = (cardId: string): boolean => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return false; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return false; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return false; }
     if (currentPlayer.statusEffects?.noToolsNextTurn) {
       alert('⏳ Evento Triage Delay! ativo: você está impedido de instalar ou ativar Tools neste turno!');
-      return;
+      return false;
     }
     const card = currentPlayer.hand.find(c => c.id === cardId);
-    if (!card) return;
+    if (!card || card.type !== 'tool') return false;
     if (currentPlayer.activeTools.length >= 3) {
       alert('Tools Rack cheio! Limite de 3 ferramentas instaladas simultaneamente.');
-      return;
+      return false;
     }
     if (toolInstalledThisTurn && !freeToolInstallAvailable) {
       alert('Regra de Ação Livre (Manual §03): Você só pode instalar 1 Tool Card por turno!');
-      return;
+      return false;
     }
 
     // Se atingiu a Casa Especial de $24.500 (🛠️⚡), instala de graça sem descartar carta da mão!
     if (freeToolInstallAvailable) {
       soundFx.playClick();
-      setFreeToolInstallAvailable(false);
       const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
         ...players,
         [myRole]: {
           ...currentPlayer,
           hand: currentPlayer.hand.filter(c => c.id !== card.id),
-          activeTools: [...currentPlayer.activeTools, card]
+          activeTools: [...currentPlayer.activeTools, card],
+          statusEffects: { ...currentPlayer.statusEffects, freeToolInstallReady: false }
         }
       };
       setPlayers(updatedPlayersState);
       bumpMetric(myRole, m => ({ toolsInstalled: m.toolsInstalled + 1 }));
       recordAudit('TOOL', `Tool Instalada Grátis ($24.5k): ${card.name}`, `${currentPlayer.name} instalou [${card.name}] sem custo de descarte! Efeito: ${card.simpleDescription}`, updatedPlayersState[myRole], 'EXECUTED');
       supabaseSync.broadcast('STATE_SYNC', { players: updatedPlayersState });
-      return;
+      return true;
     }
 
     if (currentPlayer.hand.length < 2) {
       alert('Instalar uma Tool exige descartar 1 outra carta da sua mão como custo!');
-      return;
+      return false;
     }
     setPendingToolInstall(card);
+    return true;
   };
 
   const cancelToolInstall = () => setPendingToolInstall(null);
 
   const confirmToolInstall = (discardCardId: string) => {
     if (!pendingToolInstall) return;
-    soundFx.playClick();
-    const discardCard = currentPlayer.hand.find(c => c.id === discardCardId);
-    let nextDiscard = [...discardPile];
-    if (discardCard) {
-      nextDiscard.push(discardCard);
-      setDiscardPile(nextDiscard);
+    if (!isMyTurn || pendingTurnAdvance) {
+      setPendingToolInstall(null);
+      alert('Aguarde a sua vez para instalar Tools!');
+      return;
     }
+    const toolInHand = currentPlayer.hand.find(c => c.id === pendingToolInstall.id);
+    const discardCard = currentPlayer.hand.find(c => c.id === discardCardId);
+    if (!toolInHand || !discardCard || toolInHand.id === discardCard.id) {
+      setPendingToolInstall(null);
+      return;
+    }
+    soundFx.playClick();
+    const routed = routeDiscardedCards([discardCard], discardPile, toolDiscard);
+    setDiscardPile(routed.nextDiscard);
+    setToolDiscard(routed.nextToolDiscard);
     const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
       ...players,
       [myRole]: {
         ...currentPlayer,
-        hand: currentPlayer.hand.filter(c => c.id !== pendingToolInstall.id && c.id !== discardCardId),
-        activeTools: [...currentPlayer.activeTools, pendingToolInstall]
+        hand: currentPlayer.hand.filter(c => c.id !== toolInHand.id && c.id !== discardCard.id),
+        activeTools: [...currentPlayer.activeTools, toolInHand]
       }
     };
     setPlayers(updatedPlayersState);
@@ -2649,14 +3102,15 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     bumpMetric(myRole, m => ({ toolsInstalled: m.toolsInstalled + 1 }));
     recordAudit(
       'TOOL',
-      `Tool Instalada: ${pendingToolInstall.name}`,
-      `${currentPlayer.name} sacrificou "${discardCard?.name || 'carta'}" da mão para instalar [${pendingToolInstall.name}]. Regra: ${pendingToolInstall.simpleDescription}`,
+      `Tool Instalada: ${toolInHand.name}`,
+      `${currentPlayer.name} sacrificou "${discardCard.name}" da mão para instalar [${toolInHand.name}]. Regra: ${toolInHand.simpleDescription}`,
       updatedPlayersState[myRole],
       'EXECUTED'
     );
     supabaseSync.broadcast('STATE_SYNC', {
       players: updatedPlayersState,
-      discardPile: nextDiscard
+      discardPile: routed.nextDiscard,
+      toolDiscard: routed.nextToolDiscard
     });
     setPendingToolInstall(null);
   };
@@ -2664,6 +3118,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Ativação manual das Tools ATIVAS instaladas no tapete (T-05 Exploit Forge, T-06 FuzzStorm, T-07 Hex Kitchen)
   const activateInstalledTool = (toolInstanceId: string) => {
     if (!isMyTurn) { alert('Aguarde a sua vez para ativar Tools!'); return; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return; }
     if (currentPlayer.statusEffects?.noToolsNextTurn) {
       alert('⏳ Evento Triage Delay! ativo: você está impedido de instalar ou ativar Tools neste turno!');
       return;
@@ -2707,18 +3163,59 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       );
 
       if (hasAptOrAll) {
-        updateCurrentPlayer(p => ({ ...p, activeTools: remainingTools, score: p.score + 500 }));
-        recordAudit('TOOL', 'Tool Ativada: Exploit Forge (+$500)', `${currentPlayer.name} descartou [${oldMarketNames}], revelou [${newMarket.map(m => m.name).join(', ')}] e ganhou +$500 (escopo APT/ALL encontrado)!`, currentPlayer, 'EXECUTED');
+        const updatedPlayersForForge: Record<PlayerRoleId, PlayerState> = {
+          ...players,
+          [myRole]: { ...currentPlayer, activeTools: remainingTools, score: currentPlayer.score + 500 }
+        };
+        setPlayers(updatedPlayersForForge);
+        const forgeTx: BountyTransaction = {
+          id: `tool-t05-${myRole}-${Date.now()}`,
+          playerId: myRole,
+          turn: currentTurn,
+          type: 'Event',
+          description: `Exploit Forge (T-05) - ${currentPlayer.name}`,
+          amount: 500,
+          mathBreakdown: 'Mercado renovado com escopo APT/ALL: +$500'
+        };
+        const nextForgeLedger = appendBountyLedger([forgeTx]);
+        checkFortyKOnPlayers(updatedPlayersForForge, currentTurn);
+        recordAudit('TOOL', 'Tool Ativada: Exploit Forge (+$500)', `${currentPlayer.name} descartou [${oldMarketNames}], revelou [${newMarket.map(m => m.name).join(', ')}] e ganhou +$500 (escopo APT/ALL encontrado)!`, updatedPlayersForForge[myRole], 'EXECUTED');
+        if (gameMode === 'lan' || Boolean(roomCode)) {
+          supabaseSync.broadcast('STATE_SYNC', {
+            players: updatedPlayersForForge,
+            programMarket: newMarket,
+            programDeck: popped.nextDeck,
+            programDiscard: popped.nextDiscard,
+            toolDiscard: [...toolDiscard, tool],
+            bountyLedger: nextForgeLedger,
+            targetHitRound: targetHitRoundRef.current
+          });
+        }
       } else {
         const drawnMain = popCardsFromMainDeck(1, mainDeck, discardPile);
         setMainDeck(drawnMain.nextMain);
         setDiscardPile(drawnMain.nextDiscard);
-        updateCurrentPlayer(p => ({
-          ...p,
-          activeTools: remainingTools,
-          hand: [...p.hand, ...drawnMain.drawn]
-        }));
-        recordAudit('TOOL', 'Tool Ativada: Exploit Forge (+1 Carta)', `${currentPlayer.name} renovou o mercado para [${newMarket.map(m => m.name).join(', ')}] e comprou [${drawnMain.drawn[0]?.name}] do Main Deck!`, currentPlayer, 'EXECUTED');
+        const updatedPlayersForForgeDraw: Record<PlayerRoleId, PlayerState> = {
+          ...players,
+          [myRole]: {
+            ...currentPlayer,
+            activeTools: remainingTools,
+            hand: [...currentPlayer.hand, ...drawnMain.drawn]
+          }
+        };
+        setPlayers(updatedPlayersForForgeDraw);
+        recordAudit('TOOL', 'Tool Ativada: Exploit Forge (+1 Carta)', `${currentPlayer.name} renovou o mercado para [${newMarket.map(m => m.name).join(', ')}] e comprou [${drawnMain.drawn[0]?.name}] do Main Deck!`, updatedPlayersForForgeDraw[myRole], 'EXECUTED');
+        if (gameMode === 'lan' || Boolean(roomCode)) {
+          supabaseSync.broadcast('STATE_SYNC', {
+            players: updatedPlayersForForgeDraw,
+            programMarket: newMarket,
+            programDeck: popped.nextDeck,
+            programDiscard: popped.nextDiscard,
+            mainDeck: drawnMain.nextMain,
+            discardPile: drawnMain.nextDiscard,
+            toolDiscard: [...toolDiscard, tool]
+          });
+        }
       }
       return;
     }
@@ -2777,47 +3274,140 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     const { mode, cards } = pendingDeckPeek;
     const chosen = cards[selectedIndex]?.raw;
     const orderedTop = remainingOrder.map(i => cards[i]?.raw).filter(Boolean);
+    const hasMoreQueuedPeeks = queuedDeckPeeksRef.current.length > 0;
 
     if (mode === 'fuzzStorm') {
-      if (chosen) {
-        updateCurrentPlayer(p => ({ ...p, hand: [...p.hand, chosen] }));
-      }
-      setMainDeck(prev => [...orderedTop, ...prev]);
+      const nextMainSynced = [...orderedTop, ...mainDeck];
+      const nextPlayersFuzz: Record<PlayerRoleId, PlayerState> = chosen
+        ? { ...players, [myRole]: { ...currentPlayer, hand: [...currentPlayer.hand, chosen] } }
+        : players;
+      if (chosen) setPlayers(nextPlayersFuzz);
+      setMainDeck(nextMainSynced);
       recordAudit('TOOL', 'FuzzStorm Concluída', `${currentPlayer.name} comprou [${chosen?.name}] e organizou no topo do Main Deck: [${orderedTop.map((c: any) => c.name).join(' ➔ ')}].`, currentPlayer, 'EXECUTED');
-    } else if (mode === 'hexKitchen' || mode === 'panoptico') {
-      if (chosen) {
-        setEventDiscard(prev => [...prev, chosen]);
+      if (gameMode === 'lan' || Boolean(roomCode)) {
+        supabaseSync.broadcast('STATE_SYNC', { players: nextPlayersFuzz, mainDeck: nextMainSynced });
       }
-      setEventDeck(prev => [...orderedTop, ...prev]);
+    } else if (mode === 'hexKitchen' || mode === 'panoptico') {
+      const baseEventDeck = mode === 'panoptico' && postThroneEventDecksRef.current ? postThroneEventDecksRef.current.deck : eventDeck;
+      const baseEventDisc = mode === 'panoptico' && postThroneEventDecksRef.current ? postThroneEventDecksRef.current.discard : eventDiscard;
+
+      let reorderedEventDeck = [...orderedTop, ...baseEventDeck];
+      let updatedEventDisc = chosen ? [...baseEventDisc, chosen] : [...baseEventDisc];
+
       recordAudit(
         mode === 'hexKitchen' ? 'TOOL' : 'EXPLOIT',
-        mode === 'hexKitchen' ? 'Hex Kitchen Concluída' : 'Panóptico (#BAC-14) Concluído',
+        mode === 'hexKitchen' ? 'Hex Kitchen Concluída' : 'Throne Room (#BAC-14) Concluído',
         `${currentPlayer.name} descartou o evento [${chosen?.name}] e organizou no topo do Event Deck: [${orderedTop.map((e: any) => e.name).join(' ➔ ')}].`,
         currentPlayer,
         'EXECUTED'
       );
-    } else if (mode === 'noobTool') {
-      if (chosen) {
-        updateCurrentPlayer(p => ({ ...p, hand: [...p.hand, chosen] }));
+
+      // Se ainda houver outro Peek na fila (ex.: n00b logo após Throne Room), guarda o Event Deck reordenado para o próximo passo
+      if (mode === 'panoptico' && hasMoreQueuedPeeks) {
+        postThroneEventDecksRef.current = { deck: reorderedEventDeck, discard: updatedEventDisc };
+        setEventDeck(reorderedEventDeck);
+        setEventDiscard(updatedEventDisc);
+      } else {
+        postThroneEventDecksRef.current = null;
+        // Se havia um saque de Event Card do Report aguardando o Throne Room, dispara agora sobre o Event Deck JÁ reordenado!
+        const deferred = mode === 'panoptico' ? pendingDeferredEventRef.current : null;
+        pendingDeferredEventRef.current = null;
+        if (deferred) {
+          if (reorderedEventDeck.length === 0 && updatedEventDisc.length > 0) {
+            reorderedEventDeck = shuffleArray(updatedEventDisc);
+            updatedEventDisc = [];
+          }
+          if (reorderedEventDeck.length > 0) {
+            const [topEvent, ...restAfterDraw] = reorderedEventDeck;
+            setEventDeck(restAfterDraw);
+            setEventDiscard([...updatedEventDisc, topEvent]);
+            setActiveEventCard(topEvent);
+            setLastEventResolutionSummary(null);
+            bumpMetric(deferred.authorRole, m => ({ eventsDrawn: m.eventsDrawn + 1 }));
+            executeEventCardOnState(topEvent, deferred.players, deferred.exploits, deferred.authorRole, undefined, deferred.decks);
+          } else {
+            setEventDeck(reorderedEventDeck);
+            setEventDiscard(updatedEventDisc);
+          }
+        } else {
+          setEventDeck(reorderedEventDeck);
+          setEventDiscard(updatedEventDisc);
+          if (gameMode === 'lan' || Boolean(roomCode)) {
+            supabaseSync.broadcast('STATE_SYNC', { eventDeck: reorderedEventDeck, eventDiscard: updatedEventDisc });
+          }
+        }
       }
+    } else if (mode === 'noobTool') {
+      const nextToolSynced = [...toolDeck, ...orderedTop];
+      const nextPlayersNoob: Record<PlayerRoleId, PlayerState> = chosen
+        ? { ...players, [myRole]: { ...currentPlayer, hand: [...currentPlayer.hand, chosen] } }
+        : players;
+      if (chosen) setPlayers(nextPlayersNoob);
       // As tools não escolhidas são devolvidas ao FUNDO do Tool Deck (evitando repetição contínua no topo)
-      setToolDeck(prev => [...prev, ...orderedTop]);
+      setToolDeck(nextToolSynced);
       bumpMetric(myRole, m => ({ archetypeTriggers: m.archetypeTriggers + 1 }));
-      recordAudit('ARCHETYPE', 'n00b (Garimpeiro de Ferramentas)', `${currentPlayer.name} inspecionou 3 Tools, escolheu [${chosen?.name}] para a mão e colocou as outras no fundo do Tool Deck.`, currentPlayer, 'EXECUTED');
+      recordAudit('ARCHETYPE', 'n00b (Garimpeiro de Ferramentas)', `${currentPlayer.name} inspecionou 3 Tools, escolheu [${chosen?.name}] para a mão e colocou as outras no fundo do Tool Deck.`, nextPlayersNoob[myRole], 'EXECUTED');
+
+      // Se o Report do n00b adiou o saque de Event Card para não sobrepor modais e garantir a Tool na mão antes do Evento:
+      const deferred = pendingDeferredEventRef.current;
+      pendingDeferredEventRef.current = null;
+      if (deferred) {
+        const baseEvDeck = postThroneEventDecksRef.current ? postThroneEventDecksRef.current.deck : eventDeck;
+        const baseEvDisc = postThroneEventDecksRef.current ? postThroneEventDecksRef.current.discard : eventDiscard;
+        postThroneEventDecksRef.current = null;
+        let availEvents = [...baseEvDeck];
+        let availDisc = [...baseEvDisc];
+        if (availEvents.length === 0 && availDisc.length > 0) {
+          availEvents = shuffleArray(availDisc);
+          availDisc = [];
+        }
+        const playersWithNoobTool: Record<PlayerRoleId, PlayerState> = chosen
+          ? {
+              ...deferred.players,
+              [myRole]: {
+                ...deferred.players[myRole],
+                hand: [...deferred.players[myRole].hand, chosen]
+              }
+            }
+          : deferred.players;
+        if (availEvents.length > 0) {
+          const [topEvent, ...restEvents] = availEvents;
+          setEventDeck(restEvents);
+          setEventDiscard([...availDisc, topEvent]);
+          setActiveEventCard(topEvent);
+          setLastEventResolutionSummary(null);
+          bumpMetric(deferred.authorRole, m => ({ eventsDrawn: m.eventsDrawn + 1 }));
+          executeEventCardOnState(topEvent, playersWithNoobTool, deferred.exploits, deferred.authorRole, undefined, {
+            ...deferred.decks,
+            tools: nextToolSynced
+          });
+        } else if (gameMode === 'lan' || Boolean(roomCode)) {
+          supabaseSync.broadcast('STATE_SYNC', { players: playersWithNoobTool, toolDeck: nextToolSynced });
+        }
+      } else if (gameMode === 'lan' || Boolean(roomCode)) {
+        supabaseSync.broadcast('STATE_SYNC', { players: nextPlayersNoob, toolDeck: nextToolSynced });
+      }
     }
 
-    setPendingDeckPeek(null);
+    if (queuedDeckPeeksRef.current.length > 0) {
+      const nextQueued = queuedDeckPeeksRef.current.shift()!;
+      setPendingDeckPeek(nextQueued);
+    } else {
+      setPendingDeckPeek(null);
+    }
   };
 
-  const moveCardToDefuseSlot = (cardId: string) => {
+  const moveCardToDefuseSlot = (cardId: string): boolean => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return false; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return false; }
     const card = currentPlayer.hand.find(c => c.id === cardId);
-    if (!card || card.type !== 'defuse') return;
+    if (!card || card.type !== 'defuse') return false;
 
     const isCve = card.name.includes('CVE') || (card.technicalReference || '').includes('CVE');
     if (isCve) {
       if (currentPlayer.cveProtection) {
         alert('Você já possui uma CVE Assignment Protection instalada no Safeguard!');
-        return;
+        return false;
       }
       soundFx.playClick();
       const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
@@ -2831,10 +3421,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       setPlayers(updatedPlayersState);
       recordAudit('TURN', 'CVE Protection Equipada', `${currentPlayer.name} alocou [CVE Assignment Protection] no Slot Safeguard.`, updatedPlayersState[myRole], 'EXECUTED');
       supabaseSync.broadcast('STATE_SYNC', { players: updatedPlayersState });
+      return true;
     } else {
       if (currentPlayer.safeguardSlot) {
         alert('Você já possui um Bypass instalado no Slot Safeguard!');
-        return;
+        return false;
       }
       soundFx.playClick();
       const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
@@ -2848,10 +3439,13 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       setPlayers(updatedPlayersState);
       recordAudit('TURN', 'Bypass Equipado', `${currentPlayer.name} alocou [Bypass] no Slot Safeguard.`, updatedPlayersState[myRole], 'EXECUTED');
       supabaseSync.broadcast('STATE_SYNC', { players: updatedPlayersState });
+      return true;
     }
   };
 
   const activateCveProtection = () => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return; }
     const cveCard = currentPlayer.hand.find(c => c.name.includes('CVE') || c.technicalReference.includes('CVE'));
     if (!cveCard) return;
     const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
@@ -2871,6 +3465,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   // ─────────────────────────────────────────────────────────────────────────────
   const actionReportar = () => {
     if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return; }
     if (currentPlayer.statusEffects?.noReportNextTurn) {
       alert('⚖️ Evento Legal Threat! ativo: você está impedido de realizar a ação Report neste turno!');
       return;
@@ -2898,15 +3494,27 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   const processSuccessfulReport = (
     eligibleExploits: DeployedExploit[],
     bypassMode = false,
-    overridePlayers?: Record<PlayerRoleId, PlayerState>
+    overridePlayers?: Record<PlayerRoleId, PlayerState>,
+    extraMainDiscards: CardV2[] = []
   ) => {
-    const basePlayers = overridePlayers || players;
-    const activeCurrentPlayer = basePlayers[myRole] || currentPlayer;
+    const sourcePlayers = overridePlayers || players;
+    // Clone imutável de todos os jogadores para nunca mutar o estado React in-place
+    const workingPlayers = {} as Record<PlayerRoleId, PlayerState>;
+    (Object.keys(sourcePlayers) as PlayerRoleId[]).forEach(roleKey => {
+      const src = sourcePlayers[roleKey];
+      workingPlayers[roleKey] = {
+        ...src,
+        hand: [...src.hand],
+        activeTools: [...src.activeTools],
+        statusEffects: { ...(src.statusEffects || {}) }
+      };
+    });
+    const activeCurrentPlayer = workingPlayers[myRole] || workingPlayers['player-1'];
     const program = activeCurrentPlayer.activeProgram;
     if (!program) return;
 
     let nextMain = [...mainDeck];
-    let nextDiscard = [...discardPile];
+    let nextDiscard = [...discardPile, ...extraMainDiscards];
     let nextTools = [...toolDeck];
     let nextToolDiscard = [...toolDiscard];
     let nextMarket = [...programMarket];
@@ -3018,6 +3626,34 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     let updatedHand = [...activeCurrentPlayer.hand];
     let specialAlertGain = 0;
+    let earnedFreeToolInstall = false;
+    const extraReportLedgerEntries: BountyTransaction[] = [];
+    const activeIds: PlayerRoleId[] = (['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'] as PlayerRoleId[]).slice(0, playerCount);
+
+    // 7B. Habilidade #AUTH-10 (VIP Double): Manual & TSV determinam transferir $1.000 do líder ANTES do payout (e antes de checar Casas Especiais!)
+    const vipDoubleCards = eligibleExploits.filter(e => (e.card.canonicalId || e.card.id).toUpperCase() === 'AUTH-10');
+    vipDoubleCards.forEach(() => {
+      const otherPlayers = activeIds.filter(oId => oId !== myRole);
+      const richest = otherPlayers.map(oId => workingPlayers[oId]).filter(Boolean).sort((a, b) => b.score - a.score)[0];
+      if (richest && richest.score > 0) {
+        const stealAmount = Math.min(1000, richest.score);
+        workingPlayers[richest.id] = { ...richest, score: richest.score - stealAmount };
+        activeCurrentPlayer.score += stealAmount;
+        breakdownParts.push(`VIP Double (antes do payout: +$${stealAmount} de ${richest.name})`);
+        extraReportLedgerEntries.push({
+          id: `vip-victim-${richest.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          playerId: richest.id,
+          turn: currentTurn,
+          type: 'Penalty',
+          description: `VIP Double (#AUTH-10) por ${activeCurrentPlayer.name}`,
+          amount: -stealAmount,
+          mathBreakdown: `Transferência forçada de -$${stealAmount} para ${activeCurrentPlayer.name}`
+        });
+        recordAudit('EXPLOIT', `VIP Double (#AUTH-10): Transferência ANTES do Payout`, `${activeCurrentPlayer.name} transferiu $${stealAmount} da Bounty Track de ${richest.name} para a sua antes de calcular o payout!`, activeCurrentPlayer, 'EXECUTED');
+        triggerEventAlert('⚡ VIP Double!', `${activeCurrentPlayer.name} reportou VIP Double e transferiu $${stealAmount} da sua pontuação!`, richest.id, 'alert');
+      }
+    });
+
     let newScore = activeCurrentPlayer.score + earnedCash;
 
     // 8. CASAS ESPECIAIS DA BOUNTY TRACK (Manual §08: apenas ao parar exatamente sobre ela no Payout do Report)
@@ -3042,10 +3678,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         breakdownParts.push('Casa Especial ($19.000): +1🐞 e Descarte 1 Carta');
         if (updatedHand.length > 0) {
           const disc = updatedHand.pop()!;
-          nextDiscard.push(disc);
+          if (disc.type === 'tool') nextToolDiscard.push(disc);
+          else nextDiscard.push(disc);
         }
       } else if (hitMilestone.value === 24500) {
-        setFreeToolInstallAvailable(true);
+        earnedFreeToolInstall = true;
         breakdownParts.push('Casa Especial ($24.500): Instalação Grátis de Tool');
       } else if (hitMilestone.value === 29000) {
         repGain += 1;
@@ -3059,6 +3696,13 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         breakdownParts.push('Casa Especial ($38.000): +1🐞');
       }
       recordAudit('REPORT', `Casa Especial Atingida: ${hitMilestone.label} ${hitMilestone.icon}`, `${activeCurrentPlayer.name} parou em $${hitMilestone.value.toLocaleString('pt-BR')}: ${hitMilestone.effectDescription}!`, activeCurrentPlayer, 'EXECUTED');
+      const isNegativeMilestone = hitMilestone.value === 9000 || hitMilestone.value === 19000 || hitMilestone.value === 33500 || hitMilestone.value === 38000;
+      triggerEventAlert(
+        `📍 Casa Especial: ${hitMilestone.label} ${hitMilestone.icon}`,
+        `${hitMilestone.effectDescription}!`,
+        myRole,
+        isNegativeMilestone ? 'alert' : 'positive'
+      );
     }
 
     // 9. Tool Passiva T-03 (Echo Beacon): Ao reportar SSRF ou [NOISY], compra +1 carta do Main Deck
@@ -3074,7 +3718,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
 
     // Habilidades de compra e efeitos especiais no Report:
-    const activeIds: PlayerRoleId[] = (['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'] as PlayerRoleId[]).slice(0, playerCount);
+    let hasThroneRoomPeek = false;
     eligibleExploits.forEach(e => {
       const id = (e.card.canonicalId || e.card.id).toUpperCase();
       if (id === 'INJ-2') {
@@ -3094,17 +3738,58 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         const myIndex = activeIds.indexOf(myRole);
         const rightIndex = (myIndex + 1) % activeIds.length;
         const rightPlayerId = activeIds[rightIndex];
-        if (rightPlayerId && basePlayers[rightPlayerId]) {
-          const target = basePlayers[rightPlayerId];
-          if (activeCurrentPlayer.alertaTokens > 0) {
+        if (rightPlayerId && rightPlayerId !== myRole && workingPlayers[rightPlayerId]) {
+          const target = workingPlayers[rightPlayerId];
+          const wasTransfer = activeCurrentPlayer.alertaTokens > 0;
+          if (wasTransfer) {
             activeCurrentPlayer.alertaTokens = Math.max(0, activeCurrentPlayer.alertaTokens - 1);
-            basePlayers[rightPlayerId] = { ...target, alertaTokens: target.alertaTokens + 1 };
-            recordAudit('EXPLOIT', 'Clear Wire (#XSS-12): Transferência de Alerta', `${activeCurrentPlayer.name} transferiu 1 Token de Alerta para ${target.name}!`, activeCurrentPlayer, 'EXECUTED');
-            triggerEventAlert('⚡ Clear Wire!', `${activeCurrentPlayer.name} transferiu 1 Token de Alerta para você!`, rightPlayerId, 'alert');
+          }
+          const nextTargetAlerts = target.alertaTokens + 1;
+          if (nextTargetAlerts >= 2) {
+            const penalizedScore = Math.max(0, target.score - 2000);
+            workingPlayers[rightPlayerId] = { ...target, score: penalizedScore, alertaTokens: 0 };
+            extraReportLedgerEntries.push({
+              id: `clearwire-pen-${rightPlayerId}-${Date.now()}`,
+              playerId: rightPlayerId,
+              turn: currentTurn,
+              type: 'Penalty',
+              description: `Clear Wire (#XSS-12) — Alarme Crítico (2🐞)`,
+              amount: -2000,
+              mathBreakdown: `Recebeu 2º Alerta de ${activeCurrentPlayer.name} (-$2.000 e alertas zerados)`
+            });
+            bumpMetric(rightPlayerId, m => ({
+              alertsReceived: m.alertsReceived + 1,
+              criticalAlarmPenalties: m.criticalAlarmPenalties + 1
+            }));
+            recordAudit(
+              'EXPLOIT',
+              `Clear Wire (#XSS-12): ${wasTransfer ? 'Transferência de Alerta' : 'Alerta Forçado'} + Multa 2🐞`,
+              `${activeCurrentPlayer.name} aplicou +1🐞 em ${target.name} via Clear Wire! ${target.name} atingiu 2/2🐞, pagou -$2.000 (Novo saldo: $${penalizedScore.toLocaleString('pt-BR')}) e zerou os alertas.`,
+              activeCurrentPlayer,
+              'PENALTY'
+            );
+            triggerEventAlert(
+              '⚡ Clear Wire! Alarme Crítico (2🐞)',
+              `${activeCurrentPlayer.name} ${wasTransfer ? 'transferiu 1 Alerta' : 'aplicou +1 Alerta'} para você! Você atingiu 2/2🐞, sofreu multa de -$2.000 e zerou seus alertas!`,
+              rightPlayerId,
+              'alert'
+            );
           } else {
-            basePlayers[rightPlayerId] = { ...target, alertaTokens: target.alertaTokens + 1 };
-            recordAudit('EXPLOIT', 'Clear Wire (#XSS-12): Alerta Forçado', `${activeCurrentPlayer.name} aplicou +1 Token de Alerta em ${target.name}!`, activeCurrentPlayer, 'EXECUTED');
-            triggerEventAlert('⚡ Clear Wire!', `${activeCurrentPlayer.name} entregou +1 Token de Alerta para você!`, rightPlayerId, 'alert');
+            workingPlayers[rightPlayerId] = { ...target, alertaTokens: nextTargetAlerts };
+            bumpMetric(rightPlayerId, m => ({ alertsReceived: m.alertsReceived + 1 }));
+            recordAudit(
+              'EXPLOIT',
+              `Clear Wire (#XSS-12): ${wasTransfer ? 'Transferência de Alerta' : 'Alerta Forçado'}`,
+              `${activeCurrentPlayer.name} ${wasTransfer ? 'transferiu 1 Token de Alerta' : 'aplicou +1 Token de Alerta'} para ${target.name} (${nextTargetAlerts}/2)!`,
+              activeCurrentPlayer,
+              'EXECUTED'
+            );
+            triggerEventAlert(
+              '⚡ Clear Wire!',
+              `${activeCurrentPlayer.name} ${wasTransfer ? 'transferiu 1 Token de Alerta' : 'entregou +1 Token de Alerta'} para você (${nextTargetAlerts}/2)!`,
+              rightPlayerId,
+              'alert'
+            );
           }
         }
       } else if (id === 'APT-3') {
@@ -3120,26 +3805,27 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         nextMain = popped.nextMain;
         nextDiscard = popped.nextDiscard;
         updatedHand.push(...popped.drawn);
-        const victimId = activeIds.find(oId => oId !== myRole && (basePlayers[oId]?.hand.length || 0) > 0);
-        if (victimId && basePlayers[victimId]) {
-          const victim = basePlayers[victimId];
+        const victimId = activeIds.find(oId => oId !== myRole && (workingPlayers[oId]?.hand.length || 0) > 0);
+        if (victimId && workingPlayers[victimId]) {
+          const victim = workingPlayers[victimId];
           const randIdx = Math.floor(Math.random() * victim.hand.length);
           const droppedCard = victim.hand[randIdx];
-          basePlayers[victimId] = {
+          workingPlayers[victimId] = {
             ...victim,
             hand: victim.hand.filter((_, idx) => idx !== randIdx)
           };
-          nextDiscard.push(droppedCard);
+          if (droppedCard.type === 'tool') nextToolDiscard.push(droppedCard);
+          else nextDiscard.push(droppedCard);
           recordAudit('EXPLOIT', `Burst Pipe (#INJ-15): Injeção Crítica!`, `${activeCurrentPlayer.name} comprou +1 carta e forçou ${victim.name} a descartar [${droppedCard.name}] da mão!`, activeCurrentPlayer, 'EXECUTED');
           triggerEventAlert('⚡ Burst Pipe: Injeção Crítica!', `${activeCurrentPlayer.name} reportou Burst Pipe e forçou você a descartar [${droppedCard.name}] da mão!`, victimId, 'alert');
         }
       } else if (id === 'APT-4') {
         // Puppet Master: rouba 1 Tool instalada de 1 oponente
-        const victimId = activeIds.find(oId => oId !== myRole && (basePlayers[oId]?.activeTools.length || 0) > 0);
-        if (victimId && basePlayers[victimId]) {
-          const victim = basePlayers[victimId];
+        const victimId = activeIds.find(oId => oId !== myRole && (workingPlayers[oId]?.activeTools.length || 0) > 0);
+        if (victimId && workingPlayers[victimId]) {
+          const victim = workingPlayers[victimId];
           const stolenTool = victim.activeTools[0];
-          basePlayers[victimId] = {
+          workingPlayers[victimId] = {
             ...victim,
             activeTools: victim.activeTools.slice(1)
           };
@@ -3155,11 +3841,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       } else if (id === 'APT-5') {
         // Marionette: descarta 1 Tool instalada do oponente ou 1 carta da mão
         const victimId = activeIds.find(oId => oId !== myRole);
-        if (victimId && basePlayers[victimId]) {
-          const victim = basePlayers[victimId];
+        if (victimId && workingPlayers[victimId]) {
+          const victim = workingPlayers[victimId];
           if (victim.activeTools.length > 0) {
             const droppedTool = victim.activeTools[0];
-            basePlayers[victimId] = {
+            workingPlayers[victimId] = {
               ...victim,
               activeTools: victim.activeTools.slice(1)
             };
@@ -3169,30 +3855,18 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           } else if (victim.hand.length > 0) {
             const randIdx = Math.floor(Math.random() * victim.hand.length);
             const droppedCard = victim.hand[randIdx];
-            basePlayers[victimId] = {
+            workingPlayers[victimId] = {
               ...victim,
               hand: victim.hand.filter((_, idx) => idx !== randIdx)
             };
-            nextDiscard.push(droppedCard);
+            if (droppedCard.type === 'tool') nextToolDiscard.push(droppedCard);
+            else nextDiscard.push(droppedCard);
             recordAudit('EXPLOIT', `Marionette (#APT-5): Descarte Forçado!`, `${activeCurrentPlayer.name} forçou ${victim.name} (sem Tools) a descartar [${droppedCard.name}] da mão!`, activeCurrentPlayer, 'EXECUTED');
             triggerEventAlert('⚡ Marionette: Descarte Forçado!', `${activeCurrentPlayer.name} forçou você a descartar [${droppedCard.name}] da mão!`, victimId, 'alert');
           }
         }
-      } else if (id === 'AUTH-10') {
-        // VIP Double: transfere $1.000 do jogador com maior saldo
-        const otherPlayers = activeIds.filter(oId => oId !== myRole);
-        const richest = otherPlayers.map(oId => basePlayers[oId]).filter(Boolean).sort((a, b) => b.score - a.score)[0];
-        if (richest && richest.score > 0) {
-          const stealAmount = Math.min(1000, richest.score);
-          basePlayers[richest.id] = { ...richest, score: richest.score - stealAmount };
-          newScore += stealAmount;
-          earnedCash += stealAmount;
-          breakdownParts.push(`VIP Double (+$${stealAmount} de ${richest.name})`);
-          recordAudit('EXPLOIT', `VIP Double (#AUTH-10): Transferência de Saldo`, `${activeCurrentPlayer.name} transferiu $${stealAmount} da Bounty Track de ${richest.name} para a sua!`, activeCurrentPlayer, 'EXECUTED');
-          triggerEventAlert('⚡ VIP Double!', `${activeCurrentPlayer.name} reportou VIP Double e transferiu $${stealAmount} da sua pontuação!`, richest.id, 'alert');
-        }
       } else if (id === 'BAC-14') {
-        // Throne Room: Inspeciona as 3 primeiras cartas do Event Deck
+        // Throne Room: Inspeciona as 3 primeiras cartas do Event Deck ANTES de sacar o Evento do Report
         let availEvents = [...eventDeck];
         let availDisc = [...eventDiscard];
         if (availEvents.length < 3 && availDisc.length > 0) {
@@ -3203,10 +3877,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         const restEvents = availEvents.slice(3);
         setEventDeck(restEvents);
         setEventDiscard(availDisc);
+        postThroneEventDecksRef.current = { deck: restEvents, discard: availDisc };
+        hasThroneRoomPeek = true;
         setPendingDeckPeek({
           mode: 'panoptico',
           title: '👑 Throne Room (#BAC-14): Inspeção do Event Deck',
-          subtitle: 'Escolha até 1 Evento para descartar e ordene os demais no topo do Event Deck',
+          subtitle: 'Escolha 1 Evento para descartar e ordene os demais no topo antes do saque do Evento',
           cards: top3.map(ev => ({
             id: ev.id,
             name: `🚨 ${ev.name}`,
@@ -3226,25 +3902,31 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (earnedCash >= 10000) confetti({ particleCount: 80, spread: 60 });
 
     // 10. COMPRA DE 1 TOOL APÓS REPORT BEM-SUCEDIDO (exceto quando usou Bypass)
-    let needsNoobPeek = false;
+    let hasNoobToolPeek = false;
     if (!bypassMode) {
       if (activeCurrentPlayer.archetype.id === 'noob') {
         const popped = popCardsFromToolDeck(3, nextTools, nextToolDiscard);
         nextTools = popped.nextToolDeck;
         nextToolDiscard = popped.nextToolDiscard;
         if (popped.drawn.length > 1) {
-          needsNoobPeek = true;
-          setPendingDeckPeek({
+          hasNoobToolPeek = true;
+          const noobPeekModal: DeckPeekState = {
             mode: 'noobTool',
             title: '🌱 n00b (Garimpeiro de Ferramentas): Escolha sua Tool!',
-            subtitle: 'Olhe as 3 primeiras cartas do Tool Deck, escolha 1 para a mão e ordene as outras 2 no topo',
+            subtitle: 'Olhe as 3 primeiras cartas do Tool Deck, escolha 1 para a mão (as outras 2 vão para o fundo)',
             cards: popped.drawn.map(t => ({
               id: t.id,
               name: `${t.icon} ${t.name}`,
               description: t.simpleDescription,
               raw: t
             }))
-          });
+          };
+          // Se Throne Room abriu primeiro, enfileira o modal do n00b para abrir logo após sem sobrescrever!
+          if (hasThroneRoomPeek) {
+            queuedDeckPeeksRef.current.push(noobPeekModal);
+          } else {
+            setPendingDeckPeek(noobPeekModal);
+          }
         } else if (popped.drawn[0]) {
           updatedHand.push(popped.drawn[0]);
         }
@@ -3275,15 +3957,20 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     const nextExploits = deployedExploits.filter(e => e.playerId !== myRole);
 
     const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
-      ...basePlayers,
+      ...workingPlayers,
       [myRole]: {
         ...activeCurrentPlayer,
         score: newScore,
         reputacaoTokens: activeCurrentPlayer.reputacaoTokens + repGain,
         alertaTokens: finalAlerts,
         activeProgram: null,
+        actionsRemaining: 0,
         hand: updatedHand,
-        statusEffects: { ...activeCurrentPlayer.statusEffects, hallOfFameBonus: undefined }
+        statusEffects: {
+          ...activeCurrentPlayer.statusEffects,
+          hallOfFameBonus: undefined,
+          freeToolInstallReady: Boolean(activeCurrentPlayer.statusEffects?.freeToolInstallReady || earnedFreeToolInstall)
+        }
       }
     };
 
@@ -3291,7 +3978,6 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     const legCount = eligibleExploits.filter(e => e.card.rarity === 'Legendary').length;
     const epicCount = eligibleExploits.filter(e => e.card.rarity === 'Epic').length;
     if (legCount >= 2 || epicCount >= 3) {
-      const activeIds: PlayerRoleId[] = (['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'] as PlayerRoleId[]).slice(0, playerCount);
       const victimId = activeIds.find(id => id !== myRole && updatedPlayersState[id].reputacaoTokens > 0);
       if (victimId) {
         updatedPlayersState[victimId] = {
@@ -3303,6 +3989,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           reputacaoTokens: updatedPlayersState[myRole].reputacaoTokens + 1
         };
         recordAudit('REPORT', 'Roubo de Reputação (🐝)', `${activeCurrentPlayer.name} reportou ${legCount >= 2 ? '2+ Lendárias' : '3 Épicas'} e roubou 1 Token de Reputação de ${updatedPlayersState[victimId].name}!`, activeCurrentPlayer, 'EXECUTED');
+        triggerEventAlert('🐝 Roubo de Reputação!', `Você reportou ${legCount >= 2 ? '2+ Lendárias' : '3 Épicas'} e roubou 1 Token de Reputação de ${updatedPlayersState[victimId].name}!`, myRole, 'positive');
+        triggerEventAlert('🐝 Reputação Roubada!', `${activeCurrentPlayer.name} reportou ${legCount >= 2 ? '2+ Lendárias' : '3 Épicas'} e roubou 1 Token de Reputação (🐝) da sua mesa!`, victimId, 'alert');
       }
     }
 
@@ -3325,14 +4013,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       criticalAlarmPenalties: penaltyAlertCash > 0 ? m.criticalAlarmPenalties + 1 : m.criticalAlarmPenalties
     }));
 
-    setBountyLedger(prev => [
-      ...prev,
+    const reportNetDelta = newScore - (sourcePlayers[myRole]?.score || 0);
+    const nextLedgerAfterReport = appendBountyLedger([
+      ...extraReportLedgerEntries,
       {
-        id: 'rep-' + Date.now(),
+        id: `rep-${myRole}-${Date.now()}`,
+        playerId: myRole,
         turn: currentTurn,
         type: 'Report',
         description: `Report de ${activeCurrentPlayer.name} em ${program.name}`,
-        amount: earnedCash - penaltyAlertCash,
+        amount: reportNetDelta,
         mathBreakdown: breakdownParts.join(' | ') + (penaltyAlertCash > 0 ? ' | Multa 2🐞: -$2000' : '')
       }
     ]);
@@ -3347,50 +4037,54 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     );
 
     // Meta de $40.000: Ativa a rodada final (EQUAL TURNS)
-    // A rodada atual continuará até que todos os jogadores completem seus turnos!
-    if (newScore >= 40000 && targetHitRound === null) {
-      setTargetHitRound(currentTurn);
-      recordAudit(
-        'REPORT',
-        `🎯 META DE $40.000 ATINGIDA POR ${activeCurrentPlayer.name}!`,
-        `${activeCurrentPlayer.name} atingiu $${newScore.toLocaleString('pt-BR')}! Regra de Equal Turns ativada: a Rodada ${currentTurn} será jogada até o fim para igualdade de turnos.`,
-        updatedPlayersState[myRole],
-        'EXECUTED'
-      );
-      triggerEventAlert(
-        '🎯 Meta de $40.000 Atingida!',
-        `${activeCurrentPlayer.name} atingiu $${newScore.toLocaleString('pt-BR')}! A Rodada ${currentTurn} é a RODADA FINAL: jogue até o fim para definir o grande campeão!`,
-        'all',
-        'alert'
-      );
-    }
+    checkFortyKOnPlayers(updatedPlayersState, currentTurn);
 
     // Saque e Ativação Imediata de 1 Evento (a menos que tenha reportado ZERO-DAY #APT-6 ou usado Bypass)
     const hasZeroDay = eligibleExploits.some(e => (e.card.canonicalId || e.card.id).toUpperCase() === 'APT-6');
+    let eventExecutedImmediately = false;
     if (!bypassMode && !hasZeroDay) {
-      let availEvents = [...eventDeck];
-      let availEventDisc = [...eventDiscard];
-      if (availEvents.length === 0 && availEventDisc.length > 0) {
-        availEvents = shuffleArray(availEventDisc);
-        availEventDisc = [];
-      }
-      if (availEvents.length > 0) {
-        const [topEvent, ...restEvents] = availEvents;
-        setEventDeck(restEvents);
-        setEventDiscard([...availEventDisc, topEvent]);
-        setActiveEventCard(topEvent);
-        setLastEventResolutionSummary(null);
-        bumpMetric(myRole, m => ({ eventsDrawn: m.eventsDrawn + 1 }));
-        // Executa o evento sobre o estado JÁ ATUALIZADO do Report com os baralhos atualizados!
-        executeEventCardOnState(topEvent, updatedPlayersState, nextExploits, myRole, undefined, {
-          tools: nextTools,
-          toolDiscard: nextToolDiscard,
-          mainDeck: nextMain,
-          discardPile: nextDiscard,
-          market: nextMarket,
-          programDeck: nextProgDeck,
-          programDiscard: nextProgDiscard
-        });
+      if (hasThroneRoomPeek || hasNoobToolPeek) {
+        // Adia o saque do Event Card para depois de o jogador concluir Throne Room e/ou escolha de Tool do n00b!
+        pendingDeferredEventRef.current = {
+          players: updatedPlayersState,
+          exploits: nextExploits,
+          authorRole: myRole,
+          decks: {
+            tools: nextTools,
+            toolDiscard: nextToolDiscard,
+            mainDeck: nextMain,
+            discardPile: nextDiscard,
+            market: nextMarket,
+            programDeck: nextProgDeck,
+            programDiscard: nextProgDiscard
+          }
+        };
+      } else {
+        let availEvents = [...eventDeck];
+        let availEventDisc = [...eventDiscard];
+        if (availEvents.length === 0 && availEventDisc.length > 0) {
+          availEvents = shuffleArray(availEventDisc);
+          availEventDisc = [];
+        }
+        if (availEvents.length > 0) {
+          eventExecutedImmediately = true;
+          const [topEvent, ...restEvents] = availEvents;
+          setEventDeck(restEvents);
+          setEventDiscard([...availEventDisc, topEvent]);
+          setActiveEventCard(topEvent);
+          setLastEventResolutionSummary(null);
+          bumpMetric(myRole, m => ({ eventsDrawn: m.eventsDrawn + 1 }));
+          // Executa o evento sobre o estado JÁ ATUALIZADO do Report com os baralhos atualizados!
+          executeEventCardOnState(topEvent, updatedPlayersState, nextExploits, myRole, undefined, {
+            tools: nextTools,
+            toolDiscard: nextToolDiscard,
+            mainDeck: nextMain,
+            discardPile: nextDiscard,
+            market: nextMarket,
+            programDeck: nextProgDeck,
+            programDiscard: nextProgDiscard
+          });
+        }
       }
     } else if (hasZeroDay) {
       soundFx.playScan();
@@ -3398,18 +4092,35 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       triggerEventAlert('💎 Pandora Box Ativa!', `${activeCurrentPlayer.name} reportou Pandora Box e ignorou o saque de Event Card!`, 'all', 'positive');
     }
 
-    // Obriga a escolha imediata do novo Programa (dos 3 expostos ou surpresa do deck) antes de encerrar o turno
+    // Se o Evento não foi executado imediatamente (Bypass, Pandora Box, Throne Room ou n00b Peek), sincroniza a mesa em LAN já agora!
+    if (!eventExecutedImmediately && (gameMode === 'lan' || Boolean(roomCode))) {
+      supabaseSync.broadcast('STATE_SYNC', {
+        players: updatedPlayersState,
+        deployedExploits: nextExploits,
+        programMarket: nextMarket,
+        mainDeck: nextMain,
+        discardPile: nextDiscard,
+        toolDeck: nextTools,
+        toolDiscard: nextToolDiscard,
+        programDeck: nextProgDeck,
+        programDiscard: nextProgDiscard,
+        bountyLedger: nextLedgerAfterReport,
+        targetHitRound: targetHitRoundRef.current,
+        auditLogs: auditLogsRef.current,
+        playerMetrics: playerMetricsRef.current
+      });
+    }
+
+    // Obriga a escolha imediata do novo Programa (aparece assim que eventuais modais de Peek/Evento fecharem)
     setAwaitingProgramPick(true);
     setProgramPickReason('🎯 REPORT CONCLUÍDO! Escolha seu novo Programa (1 dos 3 expostos OU Surpresa do Deck):');
     if (playerCount === 2) {
       setDuelRotationsRemaining(2);
     }
-    if (needsNoobPeek) {
-      // O modal do n00b aparece sobreposto e logo em seguida o modal de programa continua aberto
-    }
   };
 
   const triggerManualDiceRoll = () => {
+    setIsStealthMode(false);
     setDiceRollReason('manualTest');
     setIsDiceModalOpen(true);
   };
@@ -3446,14 +4157,15 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   // 1) selectNewProgram(chosenProgram) -> Pega 1 dos 3 expostos do Market e repõe do Deck
   // 2) drawSurpriseProgramFromDeck()   -> Pega 1 fechado do topo do Program Deck (surpresa)
   // ─────────────────────────────────────────────────────────────────────────────
-  const selectNewProgram = (chosenProgram: ProgramCard) => {
+  const selectNewProgram = (chosenProgram: ProgramCard): boolean => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return false; }
     const prevProgram = currentPlayer.activeProgram;
-    if (prevProgram && prevProgram.id === chosenProgram.id) return;
+    if (prevProgram && prevProgram.id === chosenProgram.id) return false;
 
     const isVoluntaryReconSwap = Boolean(prevProgram && !awaitingProgramPick);
     if (isVoluntaryReconSwap) {
-      if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
-      if (currentPlayer.actionsRemaining < 1) { alert('Trocar de programa (RECON) custa 1 Ação!'); return; }
+      if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return false; }
+      if (currentPlayer.actionsRemaining < 1) { alert('Trocar de programa (RECON) custa 1 Ação!'); return false; }
     }
 
     let nextDiscard = [...discardPile];
@@ -3485,7 +4197,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       [myRole]: {
         ...currentPlayer,
         activeProgram: chosenProgram,
-        actionsRemaining: isVoluntaryReconSwap ? currentPlayer.actionsRemaining - 1 : currentPlayer.actionsRemaining
+        actionsRemaining: isVoluntaryReconSwap ? currentPlayer.actionsRemaining - 1 : 0
       }
     };
     setPlayers(updatedPlayers);
@@ -3505,10 +4217,21 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       setProgramPickReason(null);
       setDuelRotationsRemaining(0);
       setPendingTurnAdvance(false);
-      finalizeTurnAdvance(updatedPlayers, nextExploits, nextMarket, {
+      const advanced = finalizeTurnAdvance(updatedPlayers, nextExploits, nextMarket, {
         programDeck: popped.nextDeck,
         programDiscard: popped.nextDiscard
       });
+      if (!advanced) {
+        // Se pausou para descarte de limite de mão, sincroniza o novo programa e mercado imediatamente na LAN!
+        supabaseSync.broadcast('STATE_SYNC', {
+          players: updatedPlayers,
+          deployedExploits: nextExploits,
+          programMarket: nextMarket,
+          programDeck: popped.nextDeck,
+          programDiscard: popped.nextDiscard,
+          discardPile: nextDiscard
+        });
+      }
     } else {
       supabaseSync.broadcast('STATE_SYNC', {
         players: updatedPlayers,
@@ -3519,14 +4242,16 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         discardPile: nextDiscard
       });
     }
+    return true;
   };
 
-  const drawSurpriseProgramFromDeck = () => {
+  const drawSurpriseProgramFromDeck = (): boolean => {
+    if (!isMyTurn) { alert('Aguarde a sua vez!'); return false; }
     const prevProgram = currentPlayer.activeProgram;
     const isVoluntaryReconSwap = Boolean(prevProgram && !awaitingProgramPick);
     if (isVoluntaryReconSwap) {
-      if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
-      if (currentPlayer.actionsRemaining < 1) { alert('Trocar de programa (RECON) custa 1 Ação!'); return; }
+      if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return false; }
+      if (currentPlayer.actionsRemaining < 1) { alert('Trocar de programa (RECON) custa 1 Ação!'); return false; }
     }
 
     let nextProgDiscard = [...programDiscard];
@@ -3536,7 +4261,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     const surpriseProgram = popped.drawn[0];
     if (!surpriseProgram) {
       alert('O Program Deck não possui mais cartas para compra surpresa - escolha um dos programas expostos!');
-      return;
+      return false;
     }
 
     let nextDiscard = [...discardPile];
@@ -3557,7 +4282,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       [myRole]: {
         ...currentPlayer,
         activeProgram: surpriseProgram,
-        actionsRemaining: isVoluntaryReconSwap ? currentPlayer.actionsRemaining - 1 : currentPlayer.actionsRemaining
+        actionsRemaining: isVoluntaryReconSwap ? currentPlayer.actionsRemaining - 1 : 0
       }
     };
     setPlayers(updatedPlayers);
@@ -3577,10 +4302,19 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       setProgramPickReason(null);
       setDuelRotationsRemaining(0);
       setPendingTurnAdvance(false);
-      finalizeTurnAdvance(updatedPlayers, nextExploits, programMarket, {
+      const advanced = finalizeTurnAdvance(updatedPlayers, nextExploits, programMarket, {
         programDeck: popped.nextDeck,
         programDiscard: popped.nextDiscard
       });
+      if (!advanced) {
+        supabaseSync.broadcast('STATE_SYNC', {
+          players: updatedPlayers,
+          deployedExploits: nextExploits,
+          programDeck: popped.nextDeck,
+          programDiscard: popped.nextDiscard,
+          discardPile: nextDiscard
+        });
+      }
     } else {
       supabaseSync.broadcast('STATE_SYNC', {
         players: updatedPlayers,
@@ -3590,10 +4324,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         discardPile: nextDiscard
       });
     }
+    return true;
   };
 
   // Rotação opcional do Modo Duelo (2 jogadores) após Report bem-sucedido (até 2 programas)
   const rotateMarketProgram = (programId: string) => {
+    if (!isMyTurn) return;
     if (duelRotationsRemaining <= 0) return;
     const targetProg = programMarket.find(p => p.id === programId);
     if (!targetProg) return;
@@ -3606,6 +4342,13 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setProgramDiscard(popped.nextDiscard);
     setDuelRotationsRemaining(prev => prev - 1);
     recordAudit('PROGRAM', `Rotação de Duelo no Mercado`, `${currentPlayer.name} descartou [${targetProg.name}] e revelou [${replacement.name}] no Program Market.`, currentPlayer, 'EXECUTED');
+    if (gameMode === 'lan' || Boolean(roomCode)) {
+      supabaseSync.broadcast('STATE_SYNC', {
+        programMarket: nextMarket,
+        programDeck: popped.nextDeck,
+        programDiscard: popped.nextDiscard
+      });
+    }
   };
 
   // PASSAR TURNO
@@ -3645,13 +4388,32 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   };
 
-  const defusePatch = () => {
+  const defusePatch = (rollMeta?: { evaluatedSum: number; threshold: number }) => {
+    if (!isMyTurn) return;
+    if (diceRollReason === 'manualTest') {
+      setIsDiceModalOpen(false);
+      return;
+    }
+    if (!currentPlayer.safeguardSlot) {
+      alert('Você não possui uma carta Bypass instalada no Safeguard!');
+      return;
+    }
     if (activeRoundEvents.some(e => e.id === 'evt-15')) {
       alert('⏳ Evento CVE Assignment Delayed! ativo nesta rodada: Cartas Safeguard (Bypass) estão bloqueadas!');
       return;
     }
     setIsDiceModalOpen(false);
     setPatchAlertModal(false);
+
+    if (rollMeta) {
+      recordAudit(
+        'PATCH',
+        `PATCH DEPLOYED ${diceRollReason === 'report' ? 'no Report' : 'no Fim do Turno'} (${rollMeta.evaluatedSum} >= ${rollMeta.threshold})`,
+        `Empresa [${currentPlayer.activeProgram?.name}] detectou a falha de ${currentPlayer.name} — Bypass acionado!`,
+        currentPlayer,
+        'PENALTY'
+      );
+    }
 
     const nextAlert = currentPlayer.alertaTokens + 1;
     let penaltyCash = 0;
@@ -3660,10 +4422,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       penaltyCash = 2000;
       finalAlert = 0;
       soundFx.playPatchDeployedAlarm();
-      setBountyLedger(prev => [
-        ...prev,
+      appendBountyLedger([
         {
-          id: 'pen-' + Date.now(),
+          id: `pen-bypass-${currentPlayer.id}-${Date.now()}`,
+          playerId: currentPlayer.id,
           turn: currentTurn,
           type: 'Penalty',
           description: `Alarme Crítico (2🐞 no Bypass) - ${currentPlayer.name}`,
@@ -3673,8 +4435,10 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       ]);
     }
 
-    if (currentPlayer.safeguardSlot) {
-      setDiscardPile(prev => [...prev, currentPlayer.safeguardSlot!]);
+    const discardedBypass = currentPlayer.safeguardSlot;
+    const nextDiscardWithBypass = discardedBypass ? [...discardPile, discardedBypass] : discardPile;
+    if (discardedBypass) {
+      setDiscardPile(nextDiscardWithBypass);
     }
 
     const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
@@ -3712,15 +4476,33 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
 
     if (diceRollReason === 'report') {
       const myExploits = deployedExploits.filter(e => e.playerId === myRole);
-      processSuccessfulReport(myExploits, true, updatedPlayersState);
+      processSuccessfulReport(myExploits, true, updatedPlayersState, discardedBypass ? [discardedBypass] : []);
     } else {
-      finalizeTurnAdvance(updatedPlayersState);
+      finalizeTurnAdvance(updatedPlayersState, undefined, undefined, undefined, {
+        discardPile: nextDiscardWithBypass
+      });
     }
   };
 
-  const acceptPatch = () => {
+  const acceptPatch = (rollMeta?: { evaluatedSum: number; threshold: number }) => {
+    if (!isMyTurn) return;
+    if (diceRollReason === 'manualTest') {
+      setIsDiceModalOpen(false);
+      return;
+    }
     setIsDiceModalOpen(false);
     setPatchAlertModal(false);
+
+    if (rollMeta) {
+      recordAudit(
+        'PATCH',
+        `PATCH DEPLOYED ${diceRollReason === 'report' ? 'no Report' : 'no Fim do Turno'} (${rollMeta.evaluatedSum} >= ${rollMeta.threshold})`,
+        `Empresa [${currentPlayer.activeProgram?.name}] corrigiu a falha de ${currentPlayer.name}!`,
+        currentPlayer,
+        'PENALTY'
+      );
+    }
+
     const myExploits = deployedExploits.filter(e => e.playerId === myRole);
     const nextExploits = deployedExploits.filter(e => e.playerId !== myRole);
     setDeployedExploits(nextExploits);
@@ -3734,8 +4516,9 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     setMainDeck(popped.nextMain);
     setDiscardPile(popped.nextDiscard);
 
+    const nextProgDiscPatch = currentPlayer.activeProgram ? [...programDiscard, currentPlayer.activeProgram] : programDiscard;
     if (currentPlayer.activeProgram) {
-      setProgramDiscard(prev => [...prev, currentPlayer.activeProgram!]);
+      setProgramDiscard(nextProgDiscPatch);
     }
 
     const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
@@ -3743,11 +4526,21 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       [myRole]: {
         ...currentPlayer,
         activeProgram: null,
+        actionsRemaining: 0,
         alertaTokens: finalAlert,
         hand: [...currentPlayer.hand, ...popped.drawn]
       }
     };
     setPlayers(updatedPlayersState);
+    if (gameMode === 'lan' || Boolean(roomCode)) {
+      supabaseSync.broadcast('STATE_SYNC', {
+        players: updatedPlayersState,
+        deployedExploits: nextExploits,
+        mainDeck: popped.nextMain,
+        discardPile: popped.nextDiscard,
+        programDiscard: nextProgDiscPatch
+      });
+    }
     bumpMetric(myRole, m => ({
       patchesSuffered: m.patchesSuffered + 1,
       alertsReceived: m.alertsReceived + addedAlert
@@ -3769,6 +4562,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Habilidade Social Engineer: Phishing (1x por turno - 1 AP)
   const actionSocialPhishing = (chosenCardIdToGive?: string, chosenTargetId?: PlayerRoleId) => {
     if (!isMyTurn) { alert('Aguarde a sua vez!'); return; }
+    if (pendingTurnAdvance) { alert('Descarte o excesso de cartas da mão para concluir a passagem de turno!'); return; }
+    if (awaitingProgramPick) { alert('Escolha primeiro seu novo Programa Corporativo!'); return; }
     if (phishingUsedThisTurn) {
       alert('🎭 A habilidade Phishing do Social Engineer só pode ser usada 1 vez por turno!');
       return;
@@ -3839,8 +4634,12 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     overrideProgDecks?: {
       programDeck?: ProgramCard[];
       programDiscard?: ProgramCard[];
+    },
+    overrideCardDiscards?: {
+      discardPile?: CardV2[];
+      toolDiscard?: CardV2[];
     }
-  ) => {
+  ): boolean => {
     const currentPlayersState = overridePlayers || players;
     const endingPlayer = currentPlayersState[activePlayerRole];
     const endingLimit = endingPlayer ? getPlayerMaxHandSize(endingPlayer) : 6;
@@ -3848,7 +4647,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (endingPlayer && endingPlayer.hand.length > endingLimit) {
       setPendingTurnAdvance(true);
       recordAudit('TURN', `Limite de Mão Excedido (${endingPlayer.hand.length}/${endingLimit})`, `${endingPlayer.name} precisa descartar ${endingPlayer.hand.length - endingLimit} carta(s) antes de passar a vez.`, endingPlayer, 'PENALTY');
-      return;
+      return false;
     }
 
     const activeList: PlayerRoleId[] = (['player-1', 'player-2', 'player-3', 'player-4', 'player-5', 'player-6'] as PlayerRoleId[]).slice(0, playerCount);
@@ -3861,7 +4660,8 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     // Condição de Fim de Partida:
     // 1. A rodada onde alguém bateu $40k completou sua volta inteira (isNewRound === true)
     // 2. Ou completou a 10ª Rodada (currentTurn >= 10 e isNewRound)
-    const isGameEnding = (isNewRound && targetHitRound !== null) || (isNewRound && currentTurn >= 10);
+    const effectiveTargetHitRound = targetHitRoundRef.current;
+    const isGameEnding = (isNewRound && effectiveTargetHitRound !== null) || (isNewRound && currentTurn >= 10);
 
     if (isGameEnding) {
       const ranked = activeList.map(pId => {
@@ -3907,44 +4707,55 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
           round: currentTurn
         }).catch(() => {});
       }
-      return;
+      return true;
     }
 
     // Expira eventos de 1 volta completa cujo autor vai iniciar o seu novo turno
     const nextRoundEvents = activeRoundEvents.filter(ev => !(ev.startedByRole === nextRole && nextRound > ev.startedAtRound));
     setActiveRoundEvents(nextRoundEvents);
 
-    // Limpa os status de turno do jogador que acabou de encerrar o turno e reseta as 3 ações do próximo
-    const prevEnding = currentPlayersState[activePlayerRole];
-    const prevNext = currentPlayersState[nextRole];
-    const updatedPlayersState: Record<PlayerRoleId, PlayerState> = {
-      ...currentPlayersState,
-      [activePlayerRole]: {
-        ...prevEnding,
-        actionsRemaining: 0,
-        statusEffects: {
-          ...prevEnding?.statusEffects,
-          noExploitNextTurn: false,
-          noReportNextTurn: false,
-          noToolsNextTurn: false,
-          scopeExpansionNextTurn: false,
-          noReconNextTurn: false,
-          redirectUsedThisRound: isNewRound ? false : prevEnding?.statusEffects?.redirectUsedThisRound
-        }
-      },
-      [nextRole]: {
-        ...prevNext,
-        actionsRemaining: 3,
-        statusEffects: isNewRound
-          ? { ...prevNext?.statusEffects, redirectUsedThisRound: false }
-          : prevNext?.statusEffects
+    // Limpa os status que já vigoraram neste turno do activePlayerRole e PROMOVE os efeitos pendentes (ex.: evt-03/05/08/18 recebidos no Report deste turno) para valerem no próximo turno!
+    const updatedPlayersState = {} as Record<PlayerRoleId, PlayerState>;
+    (Object.keys(currentPlayersState) as PlayerRoleId[]).forEach(roleId => {
+      const p = currentPlayersState[roleId];
+      if (roleId === activePlayerRole) {
+        updatedPlayersState[roleId] = {
+          ...p,
+          actionsRemaining: 0,
+          statusEffects: {
+            ...p.statusEffects,
+            noExploitNextTurn: Boolean(p.statusEffects?.pendingNoExploit),
+            noReportNextTurn: Boolean(p.statusEffects?.pendingNoReport),
+            noToolsNextTurn: Boolean(p.statusEffects?.pendingNoTools),
+            scopeExpansionNextTurn: Boolean(p.statusEffects?.pendingScopeExpansion),
+            noReconNextTurn: Boolean(p.statusEffects?.pendingNoRecon),
+            pendingNoExploit: false,
+            pendingNoReport: false,
+            pendingNoTools: false,
+            pendingScopeExpansion: false,
+            pendingNoRecon: false,
+            redirectUsedThisRound: isNewRound ? false : p.statusEffects?.redirectUsedThisRound
+          }
+        };
+      } else if (roleId === nextRole) {
+        updatedPlayersState[roleId] = {
+          ...p,
+          actionsRemaining: 3,
+          statusEffects: isNewRound
+            ? { ...p.statusEffects, redirectUsedThisRound: false }
+            : p.statusEffects
+        };
+      } else {
+        updatedPlayersState[roleId] = isNewRound
+          ? { ...p, statusEffects: { ...p.statusEffects, redirectUsedThisRound: false } }
+          : p;
       }
-    };
+    });
 
     setPlayers(updatedPlayersState);
 
+    setPendingToolInstall(null);
     setToolInstalledThisTurn(false);
-    setFreeToolInstallAvailable(false);
     setExploitsPlayedThisTurn(0);
     setFreeExploitDeploysRemaining(0);
     setPhishingUsedThisTurn(false);
@@ -3977,20 +4788,23 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
       deployedExploits: overrideExploits || deployedExploits,
       programMarket: overrideMarket || programMarket,
       mainDeck,
-      discardPile,
+      discardPile: overrideCardDiscards?.discardPile || discardPile,
       toolDeck,
-      toolDiscard,
+      toolDiscard: overrideCardDiscards?.toolDiscard || toolDiscard,
       eventDeck,
       eventDiscard,
       programDeck: overrideProgDecks?.programDeck || programDeck,
       programDiscard: overrideProgDecks?.programDiscard || programDiscard,
       activeRoundEvents: nextRoundEvents,
+      bountyLedger: bountyLedgerRef.current,
+      targetHitRound: effectiveTargetHitRound,
       auditLogs: auditLogsRef.current,
       playerMetrics: playerMetricsRef.current,
       playerCount
     };
     mpSync.sendAction('END_TURN', syncPayload);
     supabaseSync.broadcast('END_TURN', syncPayload);
+    return true;
   };
 
   const generateAuditMarkdownReport = (
@@ -4158,7 +4972,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
     bumpMetric(myRole, () => ({ feedback: fbObj }));
 
     recordAudit(
-      'SETUP',
+      'FEEDBACK',
       `💬 Avaliação de Playtest - ${currentPlayer.name}`,
       `Ritmo: [${fbObj.pacing}] | Caos/Patch: [${fbObj.chaosBalance}] | Clareza/Regras: [${fbObj.rulesClarity}]${cleanComment ? ` | Comentário: "${cleanComment}"` : ''}`,
       currentPlayer,
@@ -4199,7 +5013,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         deployedExploits,
         bots,
         currentTurn,
-        bountyLedger,
+        bountyLedger: bountyLedger.filter(tx => !tx.playerId || tx.playerId === myRole),
         needsDiscard,
         recycledThisTurn,
         pendingToolInstall,
@@ -4234,9 +5048,11 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         resolveDeckPeek,
 
         incomingAlertNotification,
+        pendingAlertCount,
         dismissIncomingAlert,
         triggerEventAlert,
 
+        pendingTurnAdvance,
         patchAlertModal,
         alertServerName,
         isDiceModalOpen,
@@ -4254,6 +5070,7 @@ export const BoardGameProvider: React.FC<{ children: ReactNode }> = ({ children 
         completeSetup,
         drawEventCard,
         closeEventModal,
+        closeDiceModal,
         setGameWinner,
         movePawn,
         actionVarrer,

@@ -3,20 +3,22 @@ import { useBoardGame } from '../context/BoardGameContext';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getLocalizedProgram, getLocalizedMilestone, getLocalizedPlayerName } from '../i18n/cardTranslations';
 import { ProgramCard } from '../data/cardsData';
-import { Layers, ShieldAlert, ArrowRight, Wrench, AlertTriangle, Trophy, Eye, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Trophy } from 'lucide-react';
 import { soundFx } from '../utils/audio';
 import { BOUNTY_MILESTONES, BountyMilestone } from '../utils/gameRulesV14';
+import { HoneycombBountyTrack } from './HoneycombBountyTrack';
 
 interface CenterMarketMatProps {
   totalRounds?: number;
   selectedProgramId?: string;
   onSelectProgram?: (program: ProgramCard) => void;
+  onReturnToMyMat?: () => void;
 }
 
 export const CenterMarketMat: React.FC<CenterMarketMatProps> = ({
   totalRounds = 10,
-  selectedProgramId,
-  onSelectProgram
+  onSelectProgram,
+  onReturnToMyMat
 }) => {
   const { language, t } = useLanguage();
   const {
@@ -33,26 +35,77 @@ export const CenterMarketMat: React.FC<CenterMarketMatProps> = ({
     myRole,
     activePlayerRole,
     allPlayers,
-    playerCount
+    playerCount,
+    isMyTurn,
+    actionsRemaining,
+    deployedExploits,
+    awaitingProgramPick,
+    pendingTurnAdvance
   } = useBoardGame();
 
   const [activeMilestoneModal, setActiveMilestoneModal] = useState<BountyMilestone | null>(null);
+  const [hoveredMilestone, setHoveredMilestone] = useState<BountyMilestone | null>(null);
   const currentRound = currentTurn || 1;
   const isPendingProgram = playerActiveProgram === null;
+  const isVoluntarySwap = Boolean(playerActiveProgram && !awaitingProgramPick);
+  const canSwapMarket = isMyTurn && !pendingTurnAdvance && (awaitingProgramPick || isPendingProgram || actionsRemaining >= 1);
+  const myExploitsCount = deployedExploits.filter(e => e.playerId === myRole).length;
   const currentCash = playerScore || 0;
-
-  // Trilha de 0 a 40.000 em passos de 500
+  const locale = language === 'en' ? 'en-US' : 'pt-BR';
   const trackPercentage = Math.min(100, (currentCash / 40000) * 100);
+
+  // Ranking ao vivo dos jogadores ativos ordenado por bounty
+  const activePlayersRanked = allPlayers
+    .slice(0, playerCount)
+    .map((p, idx) => ({ player: p, seatNumber: idx + 1 }))
+    .sort((a, b) => b.player.score - a.player.score);
+
+  const confirmVoluntarySwapIfNeeded = (): boolean => {
+    if (!isVoluntarySwap) return true;
+    const msg = myExploitsCount > 0
+      ? (language === 'en'
+          ? `Switch Corporate Program (costs 1 AP)? Your ${myExploitsCount} deployed exploit(s) on the table will be discarded.`
+          : `Trocar de Programa Corporativo (custa 1 AP)? Seus ${myExploitsCount} exploit(s) na mesa serão descartados.`)
+      : (language === 'en'
+          ? 'Switch Corporate Program now? This RECON action costs 1 AP.'
+          : 'Trocar de Programa Corporativo agora? Esta ação RECON custa 1 AP.');
+    return confirm(msg);
+  };
+
+  const handlePickExposedProgram = (program: ProgramCard) => {
+    if (!canSwapMarket) return;
+    if (playerActiveProgram && playerActiveProgram.id === program.id) return;
+    if (!confirmVoluntarySwapIfNeeded()) return;
+    soundFx.playClick();
+    const ok = selectNewProgram(program);
+    if (ok) {
+      if (onSelectProgram) {
+        onSelectProgram(program);
+      } else if (onReturnToMyMat) {
+        onReturnToMyMat();
+      }
+    }
+  };
+
+  const handleDrawSurpriseProgram = () => {
+    if (!canSwapMarket) return;
+    if (!confirmVoluntarySwapIfNeeded()) return;
+    soundFx.playClick();
+    const ok = drawSurpriseProgramFromDeck();
+    if (ok && onReturnToMyMat) {
+      onReturnToMyMat();
+    }
+  };
 
   return (
     <div
       style={{
         width: '100%',
         maxWidth: '1540px',
-        margin: '0 auto 28px'
+        margin: '0 auto 18px'
       }}
     >
-      {/* TABULEIRO CENTRAL - RÉPLICA DO PLAYTEST FÍSICO */}
+      {/* TABULEIRO CENTRAL HORIZONTAL COMPACTO */}
       <div
         className="tabletop-board"
         style={{
@@ -62,596 +115,610 @@ export const CenterMarketMat: React.FC<CenterMarketMatProps> = ({
             radial-gradient(circle at 85% 85%, rgba(210, 195, 170, 0.25) 0%, transparent 50%),
             linear-gradient(to bottom, #FAF5ED 0%, #EFE8DA 100%)
           `,
-          border: '3px solid #2B2620',
+          border: '2.5px solid #2B2620',
           borderRadius: '12px',
-          boxShadow: '0 12px 36px rgba(0,0,0,0.35)',
-          padding: '22px 26px',
+          boxShadow: '0 10px 28px rgba(0,0,0,0.25)',
+          padding: '14px 16px',
           color: '#1E1B18',
           position: 'relative'
         }}
       >
-        {/* CABEÇALHO DO TABULEIRO CENTRAL */}
+        {/* CABEÇALHO UNIFICADO EM 1 LINHA */}
         <div
           style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             borderBottom: '2px solid #2B2620',
-            paddingBottom: '12px',
-            marginBottom: '20px',
+            paddingBottom: '10px',
+            marginBottom: '12px',
             flexWrap: 'wrap',
-            gap: '12px'
+            gap: '10px'
           }}
         >
-          <div>
-            <div style={{ fontSize: '10px', fontWeight: '800', letterSpacing: '2.5px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#685F53' }}>
-              {t('centerBoard.title')}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: '9px', fontWeight: '800', letterSpacing: '2px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#685F53' }}>
+                {t('centerBoard.title')}
+              </div>
+              <h2 style={{ fontSize: '16px', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '-0.4px', margin: 0, color: '#1E1B18' }}>
+                {t('centerBoard.subtitle')}
+              </h2>
             </div>
-            <h2 style={{ fontSize: '20px', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '-0.5px', margin: '2px 0 0 0', color: '#1E1B18' }}>
-              {t('centerBoard.subtitle')}
-            </h2>
+
+            {isPendingProgram && (
+              <span style={{ fontSize: '10px', fontWeight: '800', background: '#FEF3C7', color: '#92400E', border: '1px solid #D97706', padding: '3px 8px', borderRadius: '4px', fontFamily: 'monospace' }}>
+                ⚠️ {language === 'en' ? 'Mandatory: Pick a Target or Surprise Deck' : 'Obrigatório: Escolha um Alvo ou Deck Surpresa'}
+              </span>
+            )}
           </div>
 
-          {/* STATUS DA TRILHA DE RECOMPENSA */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {/* Meu Bounty + mini barra de progresso */}
             <div
               style={{
                 background: '#FAF6EE',
                 border: '1.5px solid #2B2620',
-                borderRadius: '8px',
-                padding: '6px 14px',
+                borderRadius: '7px',
+                padding: '4px 10px',
                 display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
+                flexDirection: 'column',
+                minWidth: '155px'
               }}
             >
-              <span style={{ fontSize: '11px', fontWeight: '700', fontFamily: 'monospace', color: '#685F53' }}>
-                {t('centerBoard.accumulatedTotal')}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '6px' }}>
+                <span style={{ fontSize: '13.5px', fontWeight: '900', fontFamily: 'monospace', color: '#047857' }}>
+                  ${currentCash.toLocaleString(locale)}
+                </span>
+                <span style={{ fontSize: '9.5px', color: '#7E7362', fontFamily: 'monospace', fontWeight: '700' }}>
+                  / $40.000
+                </span>
+              </div>
+              <div style={{ height: '4px', background: '#E2D7C5', borderRadius: '2px', overflow: 'hidden', marginTop: '3px' }}>
+                <div style={{ width: `${trackPercentage}%`, height: '100%', background: '#059669', transition: 'width 0.35s ease' }} />
+              </div>
+            </div>
+
+            {/* Rodada Atual */}
+            <div
+              style={{
+                background: '#FAF6EE',
+                border: '1.5px solid #2B2620',
+                borderRadius: '7px',
+                padding: '5px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontFamily: 'monospace'
+              }}
+            >
+              <span style={{ fontSize: '10px', fontWeight: '700', color: '#685F53' }}>
+                {t('centerBoard.round')}
               </span>
-              <span style={{ fontSize: '16px', fontWeight: '900', fontFamily: 'monospace', color: '#047857' }}>
-                ${currentCash.toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}
-              </span>
-              <span style={{ fontSize: '11px', color: '#7E7362', fontFamily: 'monospace' }}>
-                / $40.000
+              <span style={{ fontSize: '13px', fontWeight: '900', color: '#B45309' }}>
+                {currentRound}/{totalRounds}
               </span>
             </div>
 
-            {/* Marcador da Rodada (1 a 10) */}
-            <div
-              style={{
-                background: '#FAF6EE',
-                border: '1.5px solid #2B2620',
-                borderRadius: '8px',
-                padding: '6px 14px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}
-            >
-              <span style={{ fontSize: '11px', fontWeight: '700', fontFamily: 'monospace', color: '#685F53' }}>
-                {t('centerBoard.round')}
-              </span>
-              <span style={{ fontSize: '14px', fontWeight: '900', fontFamily: 'monospace', color: '#B45309' }}>
-                {currentRound} / {totalRounds}
-              </span>
-            </div>
+            {onReturnToMyMat && (
+              <button
+                onClick={() => {
+                  soundFx.playClick();
+                  onReturnToMyMat();
+                }}
+                style={{
+                  padding: '6px 14px',
+                  background: '#2B2620',
+                  color: '#FAF6EE',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontWeight: '900',
+                  fontFamily: 'monospace',
+                  fontSize: '11px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+              >
+                <ArrowLeft size={13} /> {t('centerBoard.returnToMyMat')}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* 1. SEÇÃO DA TRILHA DE BOUNTY HONEYCOMB (IMAGE 1) */}
+        {/* CORPO PRINCIPAL EM 2 COLUNAS LADO A LADO (ZERO SCROLL EXCESSIVO) */}
         <div
+          className="center-board-split"
           style={{
-            background: '#FAF6EE',
-            border: '2px solid #2B2620',
-            borderRadius: '10px',
-            padding: '16px',
-            marginBottom: '24px',
-            position: 'relative'
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1.25fr) minmax(390px, 0.95fr)',
+            gap: '14px',
+            alignItems: 'start'
           }}
         >
-          {/* Título da Trilha */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '14px' }}>🐝</span>
-              <span style={{ fontSize: '12px', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '1px', textTransform: 'uppercase', color: '#1E1B18' }}>
-                {t('centerBoard.honeycombTrack')}
-              </span>
+          {/* COLUNA ESQUERDA: TRILHA HONEYCOMB + MARCOS ESPECIAIS + RODADAS/DECKS */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
+            <div
+              style={{
+                background: '#FAF6EE',
+                border: '1.5px solid #2B2620',
+                borderRadius: '10px',
+                padding: '10px 12px'
+              }}
+            >
+              {/* Cabeçalho compacto da Trilha + Legenda de Zonas */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '13px' }}>🐝</span>
+                  <span style={{ fontSize: '11px', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '0.6px', textTransform: 'uppercase', color: '#1E1B18' }}>
+                    {t('centerBoard.honeycombTrack')}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', fontSize: '9.5px', fontFamily: 'monospace', color: '#685F53' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                    <span style={{ width: '9px', height: '9px', background: '#EFF2B5', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone1')}
+                  </span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                    <span style={{ width: '9px', height: '9px', background: '#FBD2AF', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone2')}
+                  </span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                    <span style={{ width: '9px', height: '9px', background: '#F29672', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone3')}
+                  </span>
+                </div>
+              </div>
+
+              {/* TABULEIRO VETORIAL HONEYCOMB LIMITADO EM LARGURA PARA NÃO ESTICAR A ALTURA */}
+              <div style={{ maxWidth: '720px', width: '100%', margin: '0 auto' }}>
+                <HoneycombBountyTrack
+                  allPlayers={allPlayers}
+                  playerCount={playerCount}
+                  activePlayerRole={activePlayerRole}
+                  myRole={myRole}
+                  language={language}
+                  onSelectMilestone={(m) => setActiveMilestoneModal(m)}
+                  compact
+                />
+              </div>
+
+              {/* MARCOS ESPECIAIS EM LINHA COMPACTA COM PREVIEW DINÂMICO NO HOVER */}
+              <div style={{ marginTop: '9px' }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(9, minmax(0, 1fr))',
+                    gap: '4px'
+                  }}
+                >
+                  {BOUNTY_MILESTONES.map(m => {
+                    const isReached = currentCash >= m.value;
+                    const locMilestone = getLocalizedMilestone(m, language);
+                    const isHovered = hoveredMilestone?.value === m.value;
+                    return (
+                      <button
+                        type="button"
+                        key={m.value}
+                        className="center-milestone-pill"
+                        onClick={() => {
+                          soundFx.playClick();
+                          setActiveMilestoneModal(m);
+                        }}
+                        onMouseEnter={() => setHoveredMilestone(m)}
+                        onMouseLeave={() => setHoveredMilestone(prev => (prev?.value === m.value ? null : prev))}
+                        style={{
+                          background: isReached ? '#DCFCE7' : isHovered ? '#FEF3C7' : '#FFFFFF',
+                          border: isReached ? '1.5px solid #166534' : isHovered ? '1.5px solid #D97706' : '1px solid #C9BFA9',
+                          borderRadius: '6px',
+                          padding: '4px 3px',
+                          textAlign: 'center',
+                          fontFamily: 'monospace',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
+                        }}
+                        title={locMilestone.effectDescription}
+                      >
+                        <div style={{ fontSize: '10px', fontWeight: '900', color: isReached ? '#166534' : '#1E1B18', whiteSpace: 'nowrap' }}>
+                          {m.icon} ${m.value / 1000}k
+                        </div>
+                        <div style={{ fontSize: '7.5px', fontWeight: '700', color: isReached ? '#15803D' : '#7E7362' }}>
+                          {isReached ? '✓ OK' : (language === 'en' ? 'Info' : 'Ver')}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Linha dinâmica de preview rápido ao passar o mouse sobre um marco */}
+                <div
+                  style={{
+                    marginTop: '6px',
+                    minHeight: '22px',
+                    background: hoveredMilestone ? '#FEF3C7' : '#F1E9DC',
+                    border: hoveredMilestone ? '1px solid #D97706' : '1px solid #E2D7C5',
+                    borderRadius: '5px',
+                    padding: '3px 8px',
+                    fontSize: '9.5px',
+                    fontFamily: 'monospace',
+                    color: '#4B4337',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  {hoveredMilestone ? (
+                    <>
+                      <strong style={{ color: '#92400E', flexShrink: 0 }}>
+                        {hoveredMilestone.icon} {getLocalizedMilestone(hoveredMilestone, language).label}:
+                      </strong>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {getLocalizedMilestone(hoveredMilestone, language).effectDescription}
+                      </span>
+                    </>
+                  ) : (
+                    <span style={{ color: '#7E7362' }}>
+                      {language === 'en'
+                        ? 'Tip: Hover or click any milestone pill (or highlighted hex on the board) to inspect its special rule.'
+                        : 'Dica: Passe o mouse ou clique em qualquer marco (ou hexágono destacado no tabuleiro) para ver a regra.'}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '12px', fontSize: '10px', fontFamily: 'monospace', color: '#685F53' }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '10px', height: '10px', background: '#EFF2B5', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone1')}
-              </span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '10px', height: '10px', background: '#FBD2AF', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone2')}
-              </span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '10px', height: '10px', background: '#F29672', border: '1px solid #2B241D', display: 'inline-block' }} /> {t('centerBoard.zone3')}
-              </span>
+            {/* FAIXA ÚNICA: ROUND TRACK (1..10) + CONTADORES DOS DECKS */}
+            <div
+              style={{
+                background: '#FAF6EE',
+                border: '1.5px solid #2B2620',
+                borderRadius: '8px',
+                padding: '7px 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '9.5px', fontWeight: '900', fontFamily: 'monospace', color: '#685F53', textTransform: 'uppercase' }}>
+                  {language === 'en' ? 'ROUND:' : 'RODADA:'}
+                </span>
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  {Array.from({ length: totalRounds }, (_, i) => i + 1).map(round => {
+                    const isCurrent = round === currentRound;
+                    const isPast = round < currentRound;
+                    return (
+                      <div
+                        key={round}
+                        title={language === 'en' ? `Round ${round}` : `Rodada ${round}`}
+                        style={{
+                          width: '22px',
+                          height: '22px',
+                          borderRadius: '4px',
+                          background: isCurrent ? '#B45309' : isPast ? '#E2D7C5' : '#FFFFFF',
+                          color: isCurrent ? '#FFFFFF' : isPast ? '#7E7362' : '#1E1B18',
+                          border: isCurrent ? '2px solid #2B2620' : '1px solid #2B2620',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: '900',
+                          fontSize: '10.5px',
+                          fontFamily: 'monospace'
+                        }}
+                      >
+                        {round}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'monospace', fontSize: '10px', fontWeight: '800', flexWrap: 'wrap' }}>
+                <span
+                  title={language === 'en' ? 'Main Deck (86 total cards)' : 'Main Deck (86 cartas totais)'}
+                  style={{ background: '#FFFFFF', border: '1.5px solid #2B2620', borderRadius: '5px', padding: '3px 7px', color: '#166534' }}
+                >
+                  MAIN: {mainDeckCount}
+                </span>
+                <span
+                  title={language === 'en' ? 'Tool Deck (48 total cards)' : 'Tool Deck (48 cartas totais)'}
+                  style={{ background: '#FFFFFF', border: '1.5px solid #0369A1', borderRadius: '5px', padding: '3px 7px', color: '#0369A1' }}
+                >
+                  TOOLS: {toolDeckCount}
+                </span>
+                <span
+                  title={language === 'en' ? 'Events are automatically drawn after a successful Report (Rulebook §03).' : 'Eventos são puxados automaticamente após um Report bem-sucedido (Manual §03).'}
+                  style={{ background: '#FEF2F2', border: '1.5px solid #B91C1C', borderRadius: '5px', padding: '3px 7px', color: '#B91C1C' }}
+                >
+                  🚨 EVENTS: {eventDeckCount}
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* FOTO AUTÊNTICA DO TABULEIRO CENTRAL FÍSICO COM OVERLAY E MARCADOR */}
-          <div
-            style={{
-              position: 'relative',
-              width: '100%',
-              borderRadius: '8px',
-              overflow: 'hidden',
-              border: '1.5px solid #2B2620',
-              boxShadow: 'inset 0 0 10px rgba(0,0,0,0.1)'
-            }}
-          >
-            <img
-              src="/images/bounty_track_central.jpg"
-              alt="Tabuleiro Central Honeycomb PWNED! V1.4"
-              style={{
-                width: '100%',
-                maxHeight: '420px',
-                objectFit: 'contain',
-                display: 'block',
-                background: '#EFE7D8'
-              }}
-            />
-
-            {/* MARCADORES DOS JOGADORES NA TRILHA */}
+          {/* COLUNA DIREITA: MERCADO CORPORATIVO (2x2 DINÂMICO) + CORRIDA DE BOUNTY AO VIVO */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
             <div
               style={{
-                position: 'absolute',
-                bottom: '12px',
-                left: '12px',
-                background: 'rgba(250, 246, 238, 0.95)',
+                background: '#FAF6EE',
                 border: '1.5px solid #2B2620',
-                borderRadius: '8px',
-                padding: '8px 12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
-                maxWidth: '480px'
+                borderRadius: '10px',
+                padding: '10px 12px'
               }}
             >
-              <div style={{ fontSize: '9px', fontWeight: '800', color: '#685F53', fontFamily: 'monospace', textTransform: 'uppercase' }}>
-                {language === 'en' ? '🏁 Honeycomb Track Positions:' : '🏁 Posições na Trilha Honeycomb:'}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '6px' }}>
+                <span style={{ fontSize: '11px', fontWeight: '900', fontFamily: 'monospace', letterSpacing: '0.5px', textTransform: 'uppercase', color: isPendingProgram ? '#B45309' : '#1E1B18' }}>
+                  {isPendingProgram
+                    ? (language === 'en' ? '👉 PICK YOUR CORPORATE TARGET' : '👉 ESCOLHA SEU ALVO CORPORATIVO')
+                    : (language === 'en' ? '🏢 PROGRAM MARKET (3 EXPOSED + DECK)' : '🏢 MERCADO DE PROGRAMAS (3 EXPOSTOS + DECK)')}
+                </span>
+                <span style={{ fontSize: '9.5px', fontWeight: '800', fontFamily: 'monospace', color: '#685F53' }}>
+                  Deck: {programDeckCount}
+                </span>
               </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {allPlayers.slice(0, playerCount).map(p => {
-                  const isTurn = p.id === activePlayerRole;
-                  const isCurrent = p.id === myRole;
-                  const localizedPName = getLocalizedPlayerName(p.name, language);
+
+              {/* GRID 2x2: 3 PROGRAMAS EXPOSTOS + 1 COMPRA SURPRESA */}
+              <div
+                className="center-market-cards"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                  gap: '9px'
+                }}
+              >
+                {programMarket.map(program => {
+                  const isSelected = playerActiveProgram && program.id === playerActiveProgram.id;
+                  const locProg = getLocalizedProgram(program, language);
+
                   return (
                     <div
-                      key={p.id}
+                      key={program.id}
+                      className="center-program-card"
+                      onClick={() => handlePickExposedProgram(program)}
                       style={{
+                        background: isSelected ? '#ECFDF5' : '#FFFFFF',
+                        border: isSelected ? '2px solid #059669' : isPendingProgram ? '2px dashed #D97706' : '1.5px solid #2B2620',
+                        borderRadius: '8px',
+                        padding: '10px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        boxShadow: isSelected ? '0 3px 10px rgba(5, 150, 105, 0.2)' : '0 2px 4px rgba(0,0,0,0.05)',
+                        transition: 'transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease'
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px', marginBottom: '3px' }}>
+                          <span style={{ fontSize: '9px', fontWeight: '700', color: '#685F53', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {locProg.companyType}
+                          </span>
+                          <span style={{ fontSize: '9.5px', fontWeight: '900', background: '#FEF3C7', color: '#92400E', border: '1px solid #D97706', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace', flexShrink: 0 }}>
+                            {program.bountyRange || '+$0'}
+                          </span>
+                        </div>
+
+                        <h4 style={{ fontSize: '13px', fontWeight: '900', color: '#1E1B18', fontFamily: 'monospace', margin: '0 0 5px 0', lineHeight: 1.2 }}>
+                          {locProg.name}
+                        </h4>
+
+                        <div style={{ display: 'flex', gap: '3px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                          {program.allowedClasses === 'ALL' || (Array.isArray(program.allowedClasses) && program.allowedClasses.some(c => String(c).includes('ALL'))) ? (
+                            <span style={{ fontSize: '8px', fontWeight: '800', background: '#DCFCE7', color: '#166534', border: '1px solid #166534', padding: '1px 4px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                              🌐 ALL CLASSES
+                            </span>
+                          ) : (
+                            Array.isArray(program.allowedClasses) && program.allowedClasses.map(cat => (
+                              <span key={cat} style={{ fontSize: '7.5px', fontWeight: '800', background: '#E0F2FE', color: '#0369A1', border: '1px solid #0369A1', padding: '1px 4px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                                {cat}
+                              </span>
+                            ))
+                          )}
+                        </div>
+
+                        <p style={{ fontSize: '10px', color: '#4B4337', lineHeight: '1.35', margin: 0 }}>
+                          {locProg.description}
+                        </p>
+                      </div>
+
+                      <div style={{ borderTop: '1px solid #E2D7C5', paddingTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
+                        <span style={{ fontSize: '9px', fontWeight: '800', color: '#B91C1C', fontFamily: 'monospace' }}>
+                          Patch: {locProg.patchSpeed}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!canSwapMarket || Boolean(isSelected)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handlePickExposedProgram(program);
+                          }}
+                          style={{
+                            padding: '3px 8px',
+                            background: isSelected ? '#059669' : canSwapMarket ? '#1E1B18' : '#9CA3AF',
+                            color: '#fff',
+                            border: 'none',
+                            borderRadius: '4px',
+                            fontSize: '9px',
+                            fontWeight: '800',
+                            fontFamily: 'monospace',
+                            cursor: isSelected || !canSwapMarket ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            flexShrink: 0
+                          }}
+                        >
+                          {isSelected
+                            ? (language === 'en' ? '✓ ACTIVE' : '✓ ATIVO')
+                            : isVoluntarySwap
+                              ? (language === 'en' ? 'SWAP (1 AP)' : 'TROCAR (1 AP)')
+                              : (language === 'en' ? 'PICK' : 'PEGAR')} <ArrowRight size={9} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* 4º CARD: COMPRA SURPRESA DO TOPO DO PROGRAM DECK */}
+                <div
+                  className="center-program-card"
+                  onClick={handleDrawSurpriseProgram}
+                  style={{
+                    background: 'linear-gradient(145deg, #2B2620 0%, #1E1B18 100%)',
+                    border: '2px dashed #F59E0B',
+                    borderRadius: '8px',
+                    padding: '10px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    color: '#FAF6EE',
+                    boxShadow: '0 3px 10px rgba(0,0,0,0.18)',
+                    transition: 'transform 0.15s ease, box-shadow 0.15s ease'
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span style={{ fontSize: '9px', fontWeight: '800', color: '#FCD34D', fontFamily: 'monospace' }}>
+                        {language === 'en' ? 'PROGRAM DECK' : 'PROGRAM DECK'}
+                      </span>
+                      <span style={{ fontSize: '9px', fontWeight: '900', background: 'rgba(245, 158, 11, 0.2)', color: '#FCD34D', border: '1px solid #F59E0B', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                        {programDeckCount} {t('centerBoard.remaining')}
+                      </span>
+                    </div>
+                    <h4 style={{ fontSize: '13px', fontWeight: '900', color: '#FFFFFF', fontFamily: 'monospace', margin: '2px 0 5px 0', lineHeight: 1.2 }}>
+                      🎲 {language === 'en' ? 'Surprise Draw' : 'Compra Surpresa'}
+                    </h4>
+                    <p style={{ fontSize: '10px', color: '#D6CBB8', lineHeight: '1.35', margin: 0 }}>
+                      {language === 'en'
+                        ? 'Draw the face-down card from the top of the deck without touching the 3 exposed targets.'
+                        : 'Puxe a carta fechada do topo do deck sem mexer nos 3 alvos expostos.'}
+                    </p>
+                  </div>
+
+                  <div style={{ borderTop: '1px solid rgba(255,255,255,0.15)', paddingTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '9px', fontWeight: '700', color: '#FCD34D', fontFamily: 'monospace' }}>
+                      {language === 'en' ? 'Face-down' : 'Carta Fechada'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!canSwapMarket}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDrawSurpriseProgram();
+                      }}
+                      style={{
+                        padding: '3px 8px',
+                        background: canSwapMarket ? '#F59E0B' : '#6B7280',
+                        color: canSwapMarket ? '#1E1B18' : '#E5E7EB',
+                        border: 'none',
+                        borderRadius: '4px',
+                        fontSize: '9px',
+                        fontWeight: '900',
+                        fontFamily: 'monospace',
+                        cursor: canSwapMarket ? 'pointer' : 'not-allowed',
                         display: 'flex',
                         alignItems: 'center',
+                        gap: '3px'
+                      }}
+                    >
+                      {isVoluntarySwap
+                        ? (language === 'en' ? 'DRAW (1 AP)' : 'PUXAR (1 AP)')
+                        : (language === 'en' ? 'DRAW' : 'PUXAR')} <ArrowRight size={9} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* CORRIDA DE BOUNTY AO VIVO (RANKING COMPACTO DOS JOGADORES) */}
+            <div
+              style={{
+                background: '#FAF6EE',
+                border: '1.5px solid #2B2620',
+                borderRadius: '10px',
+                padding: '9px 12px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '7px' }}>
+                <span style={{ fontSize: '10.5px', fontWeight: '900', fontFamily: 'monospace', color: '#1E1B18', display: 'flex', alignItems: 'center', gap: '5px', textTransform: 'uppercase' }}>
+                  <Trophy size={12} color="#B45309" />
+                  {language === 'en' ? 'Live Bounty Race ($40k Goal)' : 'Corrida de Bounty (Meta $40k)'}
+                </span>
+                <span style={{ fontSize: '9px', fontWeight: '700', fontFamily: 'monospace', color: '#685F53' }}>
+                  {playerCount}P
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                {activePlayersRanked.map(({ player, seatNumber }, rankIdx) => {
+                  const pct = Math.min(100, (player.score / 40000) * 100);
+                  const isTurn = player.id === activePlayerRole;
+                  const isMe = player.id === myRole;
+                  return (
+                    <div
+                      key={player.id}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '18px 20px minmax(0, 1fr) 74px',
+                        alignItems: 'center',
                         gap: '6px',
-                        background: isCurrent ? '#FEF3C7' : '#FFFFFF',
-                        border: isTurn ? '1.5px solid #16A34A' : '1px solid #D6CBB8',
-                        borderRadius: '4px',
-                        padding: '3px 6px',
-                        fontSize: '10px',
+                        background: isTurn ? '#ECFDF5' : isMe ? '#FEF3C7' : '#FFFFFF',
+                        border: isTurn ? '1.5px solid #16A34A' : '1px solid #E2D7C5',
+                        borderRadius: '6px',
+                        padding: '4px 7px',
                         fontFamily: 'monospace'
                       }}
-                      title={`${localizedPName}: $${p.score.toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}`}
                     >
-                      <div
-                        style={{
-                          width: '12px',
-                          height: '12px',
-                          borderRadius: '50%',
-                          background: p.color,
-                          border: '1px solid #2B2620',
-                          boxShadow: isTurn ? '0 0 5px ' + p.color : 'none'
-                        }}
-                      />
-                      <span style={{ fontWeight: isCurrent ? '900' : '700', color: '#1E1B18' }}>
-                        {localizedPName.split(' ')[0]} {localizedPName.split(' ')[1]}:
+                      <span style={{ fontSize: '9.5px', fontWeight: '900', color: rankIdx === 0 ? '#B45309' : '#685F53' }}>
+                        #{rankIdx + 1}
                       </span>
-                      <strong style={{ color: '#047857' }}>${p.score.toLocaleString(language === 'en' ? 'en-US' : 'pt-BR')}</strong>
-                      {isTurn && <span style={{ color: '#16A34A', fontSize: '9px' }}>●</span>}
+                      <span
+                        style={{
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          background: player.color,
+                          border: '1.5px solid #2B2620',
+                          color: '#FFFFFF',
+                          fontSize: '9px',
+                          fontWeight: '900',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                      >
+                        {seatNumber}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <span style={{ fontSize: '10px', fontWeight: '800', color: '#1E1B18', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {getLocalizedPlayerName(player.name, language)}
+                          </span>
+                          {isTurn && (
+                            <span style={{ fontSize: '7.5px', fontWeight: '900', background: '#16A34A', color: '#fff', padding: '0 4px', borderRadius: '3px', flexShrink: 0 }}>
+                              {language === 'en' ? 'TURN' : 'VEZ'}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ height: '4px', background: '#E2D7C5', borderRadius: '2px', overflow: 'hidden', marginTop: '3px' }}>
+                          <div style={{ width: `${pct}%`, height: '100%', background: player.color, transition: 'width 0.35s ease' }} />
+                        </div>
+                      </div>
+                      <span style={{ fontSize: '10.5px', fontWeight: '900', color: '#047857', textAlign: 'right' }}>
+                        ${player.score.toLocaleString(locale)}
+                      </span>
                     </div>
                   );
                 })}
               </div>
             </div>
           </div>
-
-          {/* MARCOS ESPECIAIS (MILESTONES) CLICÁVEIS */}
-          <div style={{ marginTop: '14px' }}>
-            <div style={{ fontSize: '10px', fontWeight: '800', fontFamily: 'monospace', color: '#685F53', marginBottom: '6px', textTransform: 'uppercase' }}>
-              {language === 'en' ? 'SPECIAL TRACK MILESTONES (CLICK TO VIEW EFFECTS):' : 'MARCOS ESPECIAIS DA TRILHA (CLIQUE PARA VER OS EFEITOS):'}
-            </div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
-                gap: '8px'
-              }}
-            >
-              {BOUNTY_MILESTONES.map(m => {
-                const isReached = currentCash >= m.value;
-                const locMilestone = getLocalizedMilestone(m, language);
-                return (
-                  <div
-                    key={m.value}
-                    onClick={() => { soundFx.playClick(); setActiveMilestoneModal(m); }}
-                    style={{
-                      background: isReached ? '#DCFCE7' : '#FAF6EE',
-                      border: isReached ? '1.5px solid #166534' : '1px solid #D6CBB8',
-                      borderRadius: '6px',
-                      padding: '6px 8px',
-                      textAlign: 'center',
-                      fontFamily: 'monospace',
-                      cursor: 'pointer',
-                      transition: 'all 0.2s ease',
-                      boxShadow: isReached ? '0 1px 4px rgba(22, 101, 52, 0.2)' : 'none'
-                    }}
-                    title={locMilestone.effectDescription}
-                  >
-                    <div style={{ fontSize: '11px', fontWeight: '800', color: isReached ? '#166534' : '#1E1B18' }}>
-                      {locMilestone.label} {m.icon}
-                    </div>
-                    <div style={{ fontSize: '8px', color: '#685F53', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {isReached
-                        ? (language === 'en' ? '✓ Reached' : '✓ Atingido')
-                        : (language === 'en' ? 'Pending' : 'Pendente')}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
         </div>
-
-        {/* 2. PROGRAM MARKET (3 CARTAS ABERTAS NO TABULEIRO CENTRAL + TOPO DO DECK) */}
-        <div style={{ marginBottom: '24px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-            <div>
-              <div style={{ fontSize: '10px', fontWeight: '800', letterSpacing: '2px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#B45309' }}>
-                {isPendingProgram
-                  ? (language === 'en' ? '👉 MANDATORY TARGET SELECTION:' : '👉 SELEÇÃO DE ALVO OBRIGATÓRIA:')
-                  : (language === 'en' ? 'CENTRAL CORPORATE MARKET:' : 'MERCADO CORPORATIVO CENTRAL:')}
-              </div>
-              <h3 style={{ fontSize: '16px', fontWeight: '900', fontFamily: 'monospace', margin: '2px 0 0 0', color: '#1E1B18' }}>
-                {language === 'en' ? 'PROGRAM MARKET (3 EXPOSED TARGETS + SURPRISE DECK DRAW)' : 'PROGRAM MARKET (3 ALVOS EXPOSTOS + COMPRA SURPRESA DO DECK)'}
-              </h3>
-            </div>
-
-            {isPendingProgram && (
-              <span style={{ fontSize: '11px', fontWeight: '800', background: '#FEF3C7', color: '#92400E', border: '1px solid #D97706', padding: '4px 10px', borderRadius: '4px', fontFamily: 'monospace' }}>
-                {language === 'en' ? '⚠️ Pick 1 of the 3 exposed below OR draw from the top of the Program Deck!' : '⚠️ Escolha 1 dos 3 expostos abaixo OU compre do topo do Program Deck!'}
-              </span>
-            )}
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: '14px'
-            }}
-          >
-            {programMarket.map(program => {
-              const isSelected = playerActiveProgram && program.id === playerActiveProgram.id;
-              const locProg = getLocalizedProgram(program, language);
-
-              return (
-                <div
-                  key={program.id}
-                  onClick={() => {
-                    soundFx.playClick();
-                    if (onSelectProgram) {
-                      onSelectProgram(program);
-                    } else {
-                      selectNewProgram(program);
-                    }
-                  }}
-                  style={{
-                    background: isSelected ? '#ECFDF5' : '#FAF6EE',
-                    border: isSelected ? '2px solid #059669' : isPendingProgram ? '2px dashed #D97706' : '1.5px solid #2B2620',
-                    borderRadius: '8px',
-                    padding: '14px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    boxShadow: isSelected ? '0 4px 12px rgba(5, 150, 105, 0.2)' : '0 2px 5px rgba(0,0,0,0.06)',
-                    transition: 'all 0.2s ease',
-                    position: 'relative'
-                  }}
-                >
-                  <div>
-                    {/* Linha Superior: Tipo de Empresa e Bônus */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <span style={{ fontSize: '10px', fontWeight: '700', color: '#685F53', fontFamily: 'monospace' }}>
-                        {locProg.companyType}
-                      </span>
-                      <span style={{ fontSize: '10px', fontWeight: '900', background: '#FEF3C7', color: '#92400E', border: '1px solid #D97706', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace' }}>
-                        {program.bountyRange || '+$0'}
-                      </span>
-                    </div>
-
-                    {/* Nome do Programa */}
-                    <h4 style={{ fontSize: '15px', fontWeight: '900', color: '#1E1B18', fontFamily: 'monospace', margin: '4px 0 8px 0' }}>
-                      {locProg.name}
-                    </h4>
-
-                    {/* Classes Permitidas no Escopo */}
-                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginBottom: '8px' }}>
-                      {program.allowedClasses === 'ALL' || (Array.isArray(program.allowedClasses) && program.allowedClasses.some(c => String(c).includes('ALL'))) ? (
-                        <span style={{ fontSize: '8.5px', fontWeight: '800', background: '#DCFCE7', color: '#166534', border: '1px solid #166534', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
-                          {language === 'en' ? '🌐 BROAD SCOPE (ALL CLASSES)' : '🌐 ESCOPO AMPLO (TODAS AS CLASSES)'}
-                        </span>
-                      ) : (
-                        Array.isArray(program.allowedClasses) && program.allowedClasses.map(cat => (
-                          <span key={cat} style={{ fontSize: '8px', fontWeight: '800', background: '#E0F2FE', color: '#0369A1', border: '1px solid #0369A1', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
-                            {cat}
-                          </span>
-                        ))
-                      )}
-                    </div>
-
-                    {/* Descrição */}
-                    <p style={{ fontSize: '11px', color: '#4B4337', lineHeight: '1.4', margin: '0 0 10px 0' }}>
-                      {locProg.description}
-                    </p>
-                  </div>
-
-                  {/* Rodapé da Carta: Velocidade de Patch e Ação */}
-                  <div style={{ borderTop: '1px solid #E2D7C5', paddingTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '10px', fontWeight: '800', color: '#B91C1C', fontFamily: 'monospace' }}>
-                      Patch: {locProg.patchSpeed}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        soundFx.playClick();
-                        if (onSelectProgram) {
-                          onSelectProgram(program);
-                        } else {
-                          selectNewProgram(program);
-                        }
-                      }}
-                      style={{
-                        padding: '4px 10px',
-                        background: isSelected ? '#059669' : '#1E1B18',
-                        color: '#fff',
-                        border: 'none',
-                        borderRadius: '4px',
-                        fontSize: '9.5px',
-                        fontWeight: '800',
-                        fontFamily: 'monospace',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}
-                    >
-                      {isSelected
-                        ? (language === 'en' ? '✓ ACTIVE TARGET' : '✓ SEU ALVO ATIVO')
-                        : (language === 'en' ? 'PICK EXPOSED' : 'PEGAR EXPOSTO')} <ArrowRight size={10} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* 4º CARD: COMPRAR SURPRESA DO TOPO DO PROGRAM DECK */}
-            <div
-              onClick={() => {
-                soundFx.playClick();
-                drawSurpriseProgramFromDeck();
-              }}
-              style={{
-                background: 'linear-gradient(145deg, #2B2620 0%, #1E1B18 100%)',
-                border: '2px dashed #F59E0B',
-                borderRadius: '8px',
-                padding: '14px',
-                cursor: 'pointer',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                color: '#FAF6EE',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.18)'
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '10px', fontWeight: '800', color: '#FCD34D', fontFamily: 'monospace' }}>
-                    {language === 'en' ? 'PROGRAM DECK (SURPRISE)' : 'PROGRAM DECK (SURPRESA)'}
-                  </span>
-                  <span style={{ fontSize: '10px', fontWeight: '900', background: 'rgba(245, 158, 11, 0.2)', color: '#FCD34D', border: '1px solid #F59E0B', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace' }}>
-                    {programDeckCount} {t('centerBoard.remaining')}
-                  </span>
-                </div>
-                <h4 style={{ fontSize: '15px', fontWeight: '900', color: '#FFFFFF', fontFamily: 'monospace', margin: '6px 0' }}>
-                  {language === 'en' ? '🎲 Draw from Top of Deck' : '🎲 Puxar do Topo do Deck'}
-                </h4>
-                <p style={{ fontSize: '11px', color: '#D6CBB8', lineHeight: '1.4', margin: '0 0 10px 0' }}>
-                  {language === 'en'
-                    ? 'Prefer to risk a brand-new corporate target? Draw the face-down card from the top of the Program Deck without touching the 3 exposed ones!'
-                    : 'Prefere arriscar um alvo corporativo inédito? Puxe a carta fechada do topo do baralho de programas sem mexer nos 3 expostos!'}
-                </p>
-              </div>
-              <div style={{ borderTop: '1px solid rgba(255,255,255,0.15)', paddingTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '10px', fontWeight: '800', color: '#FCD34D', fontFamily: 'monospace' }}>
-                  {language === 'en' ? 'Face-down Card' : 'Carta Fechada'}
-                </span>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    soundFx.playClick();
-                    drawSurpriseProgramFromDeck();
-                  }}
-                  style={{
-                    padding: '4px 10px',
-                    background: '#F59E0B',
-                    color: '#1E1B18',
-                    border: 'none',
-                    borderRadius: '4px',
-                    fontSize: '9.5px',
-                    fontWeight: '900',
-                    fontFamily: 'monospace',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
-                >
-                  {language === 'en' ? 'DRAW FROM DECK' : 'PEGAR DO DECK'} <ArrowRight size={10} />
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* 3. DECKS COMUNS DA MESA (MAIN, TOOLS, EVENTS) & ROUND TRACK */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-            gap: '16px',
-            alignItems: 'center'
-          }}
-        >
-          {/* BARALHOS DA MESA */}
-          <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
-
-            {/* MAIN DECK (86 CARTAS) */}
-            <div
-              style={{
-                width: '100px',
-                height: '125px',
-                background: '#FAF6EE',
-                border: '2px solid #2B2620',
-                borderRadius: '8px',
-                padding: '8px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                textAlign: 'center',
-                boxShadow: '2px 3px 0 #2B2620'
-              }}
-            >
-              <div style={{ fontSize: '8.5px', fontWeight: '800', letterSpacing: '1px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#685F53' }}>
-                MAIN DECK
-              </div>
-              <div style={{ fontSize: '24px', fontWeight: '900', fontFamily: 'monospace', color: '#166534', margin: 'auto 0' }}>
-                {mainDeckCount}
-              </div>
-              <div style={{ fontSize: '8px', color: '#7E7362', fontFamily: 'monospace' }}>
-                {language === 'en' ? '86 total cards' : '86 cartas totais'}
-              </div>
-            </div>
-
-            {/* TOOL DECK (48 CARTAS) */}
-            <div
-              style={{
-                width: '100px',
-                height: '125px',
-                background: '#FAF6EE',
-                border: '2px solid #2B2620',
-                borderRadius: '8px',
-                padding: '8px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                textAlign: 'center',
-                boxShadow: '2px 3px 0 #2B2620'
-              }}
-            >
-              <div style={{ fontSize: '8.5px', fontWeight: '800', letterSpacing: '1px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#0369A1' }}>
-                TOOL DECK
-              </div>
-              <div style={{ fontSize: '24px', fontWeight: '900', fontFamily: 'monospace', color: '#0369A1', margin: 'auto 0' }}>
-                {toolDeckCount}
-              </div>
-              <div style={{ fontSize: '8px', color: '#7E7362', fontFamily: 'monospace' }}>
-                {language === 'en' ? '48 total cards' : '48 cartas totais'}
-              </div>
-            </div>
-
-            {/* EVENT DECK (24 CARTAS) */}
-            <div
-              onClick={() => { soundFx.playClick(); }}
-              title={language === 'en' ? 'Events are only drawn and triggered after a successful Report (Rulebook §03).' : 'O Evento só é sacado e ativado após um Report bem-sucedido (Manual §03).'}
-              style={{
-                width: '105px',
-                height: '125px',
-                background: '#FEF2F2',
-                border: '2px solid #B91C1C',
-                borderRadius: '8px',
-                padding: '8px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                textAlign: 'center',
-                cursor: 'not-allowed',
-                boxShadow: '2px 3px 0 #B91C1C',
-                transition: 'transform 0.15s ease'
-              }}
-            >
-              <div style={{ fontSize: '8.5px', fontWeight: '900', letterSpacing: '1px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#B91C1C' }}>
-                🚨 EVENT DECK
-              </div>
-              <div style={{ fontSize: '24px', fontWeight: '900', fontFamily: 'monospace', color: '#B91C1C', margin: 'auto 0' }}>
-                {eventDeckCount}
-              </div>
-              <div style={{ fontSize: '8px', fontWeight: '800', color: '#B91C1C', fontFamily: 'monospace' }}>
-                {language === 'en' ? 'Draw Event' : 'Puxar Evento'}
-              </div>
-            </div>
-
-          </div>
-
-          {/* TRILHA DE RODADAS (ROUND TRACK: 1 A 10) */}
-          <div
-            style={{
-              background: '#FAF6EE',
-              border: '2px solid #2B2620',
-              borderRadius: '8px',
-              padding: '14px',
-              textAlign: 'center'
-            }}
-          >
-            <div style={{ fontSize: '10px', fontWeight: '800', letterSpacing: '1.5px', textTransform: 'uppercase', fontFamily: 'monospace', color: '#685F53', marginBottom: '10px' }}>
-              {language === 'en' ? 'ROUND TRACK (10 OFFICIAL ROUNDS)' : 'ROUND TRACK (10 RODADAS OFICIAIS)'}
-            </div>
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
-              {Array.from({ length: totalRounds }, (_, i) => i + 1).map(round => {
-                const isCurrent = round === currentRound;
-                const isPast = round < currentRound;
-
-                return (
-                  <div
-                    key={round}
-                    style={{
-                      width: '32px',
-                      height: '32px',
-                      borderRadius: '6px',
-                      background: isCurrent ? '#B45309' : isPast ? '#E2D7C5' : '#FFFFFF',
-                      color: isCurrent ? '#FFFFFF' : isPast ? '#7E7362' : '#1E1B18',
-                      border: isCurrent ? '2px solid #2B2620' : '1.5px solid #2B2620',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: '900',
-                      fontSize: '13px',
-                      fontFamily: 'monospace',
-                      boxShadow: isCurrent ? '0 2px 6px rgba(180, 83, 9, 0.4)' : 'none'
-                    }}
-                    title={language === 'en' ? `Round ${round}` : `Rodada ${round}`}
-                  >
-                    {round}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-        </div>
-
       </div>
 
       {/* MODAL SIMPLES DE DETALHES DO MARCO */}

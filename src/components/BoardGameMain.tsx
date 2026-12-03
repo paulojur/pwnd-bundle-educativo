@@ -71,6 +71,7 @@ const BoardGameContent: React.FC = () => {
     setMyRole,
     setGameMode,
     closeEventModal,
+    closeDiceModal,
     handleDiceRollResult,
     selectNewProgram,
     defusePatch,
@@ -89,14 +90,17 @@ const BoardGameContent: React.FC = () => {
     rotateMarketProgram,
     activateInstalledTool,
     playerActiveEventsList,
+    activeRoundEvents,
     lastEventResolutionSummary,
     pendingTargetedEvent,
     resolveTargetedEvent,
+    pendingDeckPeek,
     auditLogs,
     playerMetrics,
     roomCode,
     setRoomCode,
     incomingAlertNotification,
+    pendingAlertCount,
     dismissIncomingAlert,
     submitMatchFeedback
   } = useBoardGame();
@@ -178,7 +182,7 @@ const BoardGameContent: React.FC = () => {
     setGameMode(mode);
     if (code) setRoomCode(code);
     if (role) {
-      setMyRole(role);
+      setMyRole(role, true);
       if (nickname !== undefined) {
         setPlayerNickname(role, nickname);
       }
@@ -225,11 +229,52 @@ const BoardGameContent: React.FC = () => {
 
   const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
 
-  // Cálculo de Payout em Risco para o modal de Patch
+  // Cálculo exato de Payout em Risco para o modal de Patch/DiceRoller (espelhando processSuccessfulReport)
   const myExploitsInRisk = deployedExploits.filter(e => e.playerId === myRole);
   const vulnValueInRisk = myExploitsInRisk.reduce((sum, e) => sum + (e.card.points > 0 ? e.card.points : 1500), 0);
   const progBonusInRisk = playerActiveProgram?.flatBountyBonus || 0;
-  const totalBountyInRisk = vulnValueInRisk + progBonusInRisk;
+  const payoutModifiersInRisk: { label: string; delta: number }[] = [];
+  if (myExploitsInRisk.length > 0) {
+    if (playerArchetype?.id === 'the-pentester') {
+      const distinctClasses = new Set(myExploitsInRisk.map(e => e.card.vulnClass || e.card.rarity)).size;
+      if (distinctClasses >= 3) payoutModifiersInRisk.push({ label: 'Pentester (3 classes)', delta: 1000 });
+      else if (distinctClasses === 2) payoutModifiersInRisk.push({ label: 'Pentester (2 classes)', delta: 500 });
+    }
+    if (playerArchetype?.id === 'bug-hunter' && myExploitsInRisk.length > 1) {
+      payoutModifiersInRisk.push({ label: `Bug Hunter (${myExploitsInRisk.length} vulns)`, delta: (myExploitsInRisk.length - 1) * 500 });
+    }
+    if (playerArchetype?.id === 'the-old-guard') {
+      const epicLegCount = myExploitsInRisk.filter(e => e.card.rarity === 'Epic' || e.card.rarity === 'Legendary').length;
+      if (epicLegCount > 0) payoutModifiersInRisk.push({ label: `Old Guard (${epicLegCount} Épica/Lend.)`, delta: epicLegCount * 500 });
+    }
+    if (playerArchetype?.id === 'red-teamer') {
+      payoutModifiersInRisk.push({ label: 'Red Teamer (Custo Op.)', delta: -1000 });
+    }
+    const domCount = playerActiveTools.filter(t => (t.toolId || t.canonicalId || t.id).startsWith('T-02')).length;
+    const xssCount = myExploitsInRisk.filter(e => e.card.vulnClass === 'XSS').length;
+    if (domCount > 0 && xssCount > 0) payoutModifiersInRisk.push({ label: `DOM Inspector (${xssCount} XSS)`, delta: domCount * xssCount * 500 });
+
+    const tcCount = playerActiveTools.filter(t => (t.toolId || t.canonicalId || t.id).startsWith('T-12')).length;
+    const authCount = myExploitsInRisk.filter(e => e.card.vulnClass === 'AUTH').length;
+    if (tcCount > 0 && authCount > 0) payoutModifiersInRisk.push({ label: `Token Cracker (${authCount} AUTH)`, delta: tcCount * authCount * 500 });
+
+    const critCount = myExploitsInRisk.filter(e => {
+      const cid = (e.card.canonicalId || e.card.id).toUpperCase();
+      return cid === 'INJ-13' || cid === 'BL-8';
+    }).length;
+    if (critCount > 0) payoutModifiersInRisk.push({ label: 'Bônus Crítico (#INJ-13/#BL-8)', delta: critCount * 1000 });
+
+    if (activeRoundEvents.some(e => e.id === 'evt-10')) {
+      payoutModifiersInRisk.push({ label: 'Bounty Increase! (Evento)', delta: 1500 });
+    }
+    if (currentPlayer?.statusEffects?.hallOfFameBonus) {
+      payoutModifiersInRisk.push({ label: 'Hall of Fame Update!', delta: currentPlayer.statusEffects.hallOfFameBonus });
+    }
+  }
+  const totalBountyInRisk = Math.max(
+    0,
+    vulnValueInRisk + progBonusInRisk + payoutModifiersInRisk.reduce((sum, m) => sum + m.delta, 0)
+  );
 
   return (
     <div
@@ -278,8 +323,19 @@ const BoardGameContent: React.FC = () => {
             zIndex: 10001,
             minWidth: 'min(340px, 92vw)',
             maxWidth: 'min(560px, 94vw)',
-            background: incomingAlertNotification.type === 'positive' ? '#F0FDF4' : '#FEF2F2',
-            border: `2px solid ${incomingAlertNotification.type === 'positive' ? '#16A34A' : '#DC2626'}`,
+            background:
+              incomingAlertNotification.type === 'positive'
+                ? '#F0FDF4'
+                : incomingAlertNotification.type === 'info'
+                ? '#EFF6FF'
+                : '#FEF2F2',
+            border: `2px solid ${
+              incomingAlertNotification.type === 'positive'
+                ? '#16A34A'
+                : incomingAlertNotification.type === 'info'
+                ? '#0284C7'
+                : '#DC2626'
+            }`,
             boxShadow: '0 12px 36px rgba(0,0,0,0.4)',
             borderRadius: '8px',
             padding: '14px 18px',
@@ -291,8 +347,24 @@ const BoardGameContent: React.FC = () => {
           }}
         >
           <div>
-            <div style={{ fontWeight: '900', fontSize: '13px', color: incomingAlertNotification.type === 'positive' ? '#166534' : '#991B1B' }}>
+            <div
+              style={{
+                fontWeight: '900',
+                fontSize: '13px',
+                color:
+                  incomingAlertNotification.type === 'positive'
+                    ? '#166534'
+                    : incomingAlertNotification.type === 'info'
+                    ? '#0369A1'
+                    : '#991B1B'
+              }}
+            >
               {incomingAlertNotification.title}
+              {pendingAlertCount > 1 && (
+                <span style={{ marginLeft: '8px', fontSize: '10px', opacity: 0.85 }}>
+                  (+{pendingAlertCount - 1})
+                </span>
+              )}
             </div>
             <div style={{ fontSize: '11px', color: '#1F2937', marginTop: '3px', lineHeight: '1.4' }}>
               {incomingAlertNotification.message}
@@ -305,16 +377,22 @@ const BoardGameContent: React.FC = () => {
             }}
             style={{
               padding: '6px 12px',
-              background: incomingAlertNotification.type === 'positive' ? '#16A34A' : '#DC2626',
+              background:
+                incomingAlertNotification.type === 'positive'
+                  ? '#16A34A'
+                  : incomingAlertNotification.type === 'info'
+                  ? '#0284C7'
+                  : '#DC2626',
               color: '#FFFFFF',
               border: 'none',
               borderRadius: '4px',
               fontWeight: '900',
               fontSize: '11px',
-              cursor: 'pointer'
+              cursor: 'pointer',
+              flexShrink: 0
             }}
           >
-            OK
+            {pendingAlertCount > 1 ? (language === 'en' ? 'Next' : 'Próx.') : 'OK'}
           </button>
         </div>
       )}
@@ -353,37 +431,41 @@ const BoardGameContent: React.FC = () => {
           }}
         >
           {/* BRAND LOGO */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '220px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '280px' }}>
             <div
               style={{
                 background: '#2B2620',
-                width: '34px',
-                height: '34px',
+                width: '36px',
+                height: '36px',
                 borderRadius: '6px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#FAF6EE'
+                color: '#FAF6EE',
+                flexShrink: 0
               }}
             >
-              <Layers size={18} />
+              <Layers size={19} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '16px', fontWeight: '900', color: '#1E1B18', fontFamily: 'monospace', letterSpacing: '-0.5px' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '7px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '20px', fontWeight: '900', color: '#1E1B18', fontFamily: 'monospace', letterSpacing: '-0.6px', lineHeight: 1 }}>
                   PWNED!
                 </span>
-                <span style={{ fontSize: '9px', fontWeight: '800', background: '#B45309', color: '#fff', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                <span style={{ fontSize: '12px', fontWeight: '700', color: '#4B4337', fontFamily: 'monospace', letterSpacing: '-0.2px' }}>
+                  The Bug Bounty Chaos
+                </span>
+                <span style={{ fontSize: '9px', fontWeight: '800', background: '#B45309', color: '#fff', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace', alignSelf: 'center' }}>
                   {t('app.version')}
                 </span>
                 {roomCode && (
-                  <span style={{ fontSize: '9px', fontWeight: '800', background: '#059669', color: '#fff', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace' }}>
+                  <span style={{ fontSize: '9px', fontWeight: '800', background: '#059669', color: '#fff', padding: '1px 5px', borderRadius: '3px', fontFamily: 'monospace', alignSelf: 'center' }}>
                     {t('app.room')}: {roomCode}
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: '9.5px', color: '#7E7362', fontFamily: 'monospace' }}>
-                {t('app.subtitle')}
+              <div style={{ fontSize: '9.5px', fontStyle: 'italic', color: '#7E7362', fontFamily: 'var(--font-sans, sans-serif)', marginTop: '2px' }}>
+                Find it. Report it. Get paid.
               </div>
             </div>
           </div>
@@ -615,25 +697,28 @@ const BoardGameContent: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <label style={{ fontSize: '10.5px', fontWeight: '800', color: '#685F53', fontFamily: 'monospace' }}>
-                👥 {t('nav.tableCount')}
+                {gameMode === 'lan' || Boolean(roomCode) ? '🔒' : '👥'} {t('nav.tableCount')}
               </label>
               <select
                 value={playerCount}
+                disabled={gameMode === 'lan' || Boolean(roomCode)}
                 onChange={(e) => {
                   soundFx.playClick();
                   setPlayerCount(Number(e.target.value));
                 }}
-                title={t('nav.playersCountLabel')}
+                title={gameMode === 'lan' || Boolean(roomCode)
+                  ? (language === 'en' ? 'Player count is locked in an online room' : 'A quantidade de jogadores é fixa em sala online')
+                  : t('nav.playersCountLabel')}
                 style={{
                   padding: '4px 8px',
-                  background: '#FFFFFF',
+                  background: gameMode === 'lan' || Boolean(roomCode) ? '#F3F4F6' : '#FFFFFF',
                   color: '#2B2620',
                   border: '1.5px solid #2B2620',
                   borderRadius: '5px',
                   fontSize: '11px',
                   fontWeight: '900',
                   fontFamily: 'monospace',
-                  cursor: 'pointer',
+                  cursor: gameMode === 'lan' || Boolean(roomCode) ? 'not-allowed' : 'pointer',
                   outline: 'none'
                 }}
               >
@@ -787,60 +872,14 @@ const BoardGameContent: React.FC = () => {
           onFocusMyMat={() => setViewMode('myMat')}
         />
       ) : viewMode === 'centerTable' ? (
-        <>
-          {/* Barra de retorno ao tapete individual */}
-          <div
-            style={{
-              width: '100%',
-              maxWidth: '1540px',
-              margin: '0 auto 16px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              background: '#FAF6EE',
-              border: '2px solid #2B2620',
-              borderRadius: '8px',
-              padding: '10px 18px',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.08)',
-              flexWrap: 'wrap',
-              gap: '10px'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: '900', fontFamily: 'monospace', color: '#1E1B18' }}>
-              <span>{language === 'en' ? '🏛️ CENTRAL BOARD & CORPORATE MARKET' : '🏛️ TABULEIRO CENTRAL & MERCADO CORPORATIVO'}</span>
-              <span style={{ fontSize: '10.5px', color: '#685F53', fontWeight: 'normal' }}>
-                {language === 'en' ? '(Pick a program to allocate to your mat)' : '(Escolha um programa para alocar ao seu tapete)'}
-              </span>
-            </div>
-            <button
-              onClick={() => { soundFx.playClick(); setViewMode('myMat'); }}
-              style={{
-                padding: '8px 18px',
-                background: '#2B2620',
-                color: '#FAF6EE',
-                border: 'none',
-                borderRadius: '6px',
-                fontWeight: '900',
-                fontFamily: 'monospace',
-                fontSize: '11.5px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <ArrowLeft size={14} /> {t('centerBoard.returnToMyMat')}
-            </button>
-          </div>
-
-          <CenterMarketMat
-            totalRounds={10}
-            selectedProgramId={playerActiveProgram?.id}
-            onSelectProgram={() => {
-              setViewMode('myMat');
-            }}
-          />
-        </>
+        <CenterMarketMat
+          totalRounds={10}
+          selectedProgramId={playerActiveProgram?.id}
+          onSelectProgram={() => {
+            setViewMode('myMat');
+          }}
+          onReturnToMyMat={() => setViewMode('myMat')}
+        />
       ) : (
         <>
           {/* Action Points Bar */}
@@ -865,7 +904,7 @@ const BoardGameContent: React.FC = () => {
 
       {/* MODAL DE SELEÇÃO DE PROGRAMA (OBRIGATÓRIO APÓS REPORT/PATCH OU TROCA 1 AP) */}
       <ProgramSelectorModal
-        isOpen={awaitingProgramPick || voluntaryProgramModalOpen}
+        isOpen={(awaitingProgramPick && !activeEventCard && !pendingDeckPeek) || voluntaryProgramModalOpen}
         marketPrograms={programMarket}
         programDeckCount={programDeckCount}
         isMandatory={awaitingProgramPick}
@@ -939,16 +978,20 @@ const BoardGameContent: React.FC = () => {
           isNoisy={diceRollReason === 'report' || !isStealthMode}
           diceRollReason={diceRollReason}
           playerReputationTokens={reputacaoTokens}
+          playerAlertTokens={alertaTokens}
           hasBypass={playerSafeguardSlot !== null}
+          bypassBlockedByEvent={activeRoundEvents.some(e => e.id === 'evt-15')}
           exploitsAtRisk={myExploitsInRisk.map(e => ({
             name: e.card.name,
             vulnClass: e.card.vulnClass,
             points: e.card.points || 1500
           }))}
           programBonusAtRisk={progBonusInRisk}
-          onUseReputationReroll={useReputacaoReroll}
-          onDefusePatch={defusePatch}
-          onAcceptPatch={acceptPatch}
+          payoutModifiersAtRisk={payoutModifiersInRisk}
+          onUseReputationReroll={diceRollReason === 'manualTest' ? undefined : useReputacaoReroll}
+          onDefusePatch={diceRollReason === 'manualTest' ? undefined : defusePatch}
+          onAcceptPatch={diceRollReason === 'manualTest' ? undefined : acceptPatch}
+          onCloseSimulator={closeDiceModal}
           onRollComplete={handleDiceRollResult}
         />
       )}
@@ -1055,6 +1098,24 @@ const BoardGameContent: React.FC = () => {
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
               {playerSafeguardSlot && (
+                activeRoundEvents.some(e => e.id === 'evt-15') ? (
+                  <div
+                    style={{
+                      flex: 1,
+                      minWidth: '160px',
+                      padding: '10px',
+                      background: '#F3F4F6',
+                      color: '#991B1B',
+                      border: '1.5px dashed #DC2626',
+                      borderRadius: '6px',
+                      fontWeight: '900',
+                      fontFamily: 'monospace',
+                      fontSize: '11px'
+                    }}
+                  >
+                    ⏳ {language === 'en' ? 'Bypass BLOCKED (CVE Assignment Delayed!)' : 'Bypass BLOQUEADO (CVE Assignment Delayed!)'}
+                  </div>
+                ) : (
                 <button
                   onClick={() => { soundFx.playClick(); defusePatch(); }}
                   style={{
@@ -1075,6 +1136,7 @@ const BoardGameContent: React.FC = () => {
                 >
                   {language === 'en' ? '🛡️ Activate Bypass (Safeguard)' : '🛡️ Ativar Bypass (Safeguard)'}
                 </button>
+                )
               )}
 
               <button

@@ -15,6 +15,7 @@ import { CardV2, getClassBadgeInfo } from '../data/cardsDataV2';
 import { checkCardScopeV14, BOUNTY_MILESTONES, BountyMilestone } from '../utils/gameRulesV14';
 import { PlayerMatData } from './PlayerMat';
 import { BountyLedgerModal } from './BountyLedgerModal';
+import { HoneycombBountyTrack } from './HoneycombBountyTrack';
 import { soundFx } from '../utils/audio';
 import {
   Menu,
@@ -84,6 +85,8 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
     triggerManualDiceRoll,
     endTurn,
     needsDiscard,
+    pendingTurnAdvance,
+    awaitingProgramPick,
     actionsRemaining,
     deployedExploits,
     playerSafeguardSlot,
@@ -192,21 +195,25 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
       return;
     }
     if (card.type === 'exploit') {
-      actionInfiltrar(card.id);
-      showToast(
-        language === 'en' ? `💉 "${card.name}" deployed onto the table!` : `💉 "${card.name}" baixada na mesa!`,
-        language === 'en' ? 'View Board' : 'Ver Mesa',
-        () => setActiveTab('board')
-      );
+      const ok = actionInfiltrar(card.id);
+      if (ok) {
+        showToast(
+          language === 'en' ? `💉 "${card.name}" deployed onto the table!` : `💉 "${card.name}" baixada na mesa!`,
+          language === 'en' ? 'View Board' : 'Ver Mesa',
+          () => setActiveTab('board')
+        );
+      }
     } else if (card.type === 'tool') {
       moveCardToToolsRack(card.id);
     } else if (card.type === 'defuse') {
-      moveCardToDefuseSlot(card.id);
-      showToast(
-        language === 'en' ? `🛡️ Safeguard "${card.name}" armed!` : `🛡️ Safeguard "${card.name}" armada!`,
-        language === 'en' ? 'View Board' : 'Ver Mesa',
-        () => setActiveTab('board')
-      );
+      const ok = moveCardToDefuseSlot(card.id);
+      if (ok) {
+        showToast(
+          language === 'en' ? `🛡️ Safeguard "${card.name}" armed!` : `🛡️ Safeguard "${card.name}" armada!`,
+          language === 'en' ? 'View Board' : 'Ver Mesa',
+          () => setActiveTab('board')
+        );
+      }
     }
     setSelectedRecycleIds([]);
   };
@@ -216,17 +223,23 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
       showToast(language === 'en' ? '⏳ Wait for your turn!' : '⏳ Aguarde sua vez de jogar!');
       return;
     }
+    if (pendingTurnAdvance) {
+      showToast(language === 'en' ? '⚠️ Discard excess cards to end your turn!' : '⚠️ Descarte o excesso de cartas para concluir o turno!');
+      return;
+    }
     if (actionsRemaining < 1) {
       showToast(language === 'en' ? '⚠️ No Action Points remaining! Pass your turn.' : '⚠️ Sem ações restantes! Passe o turno.');
       return;
     }
     soundFx.playClick();
-    actionVarrer();
-    showToast(
-      language === 'en' ? '🔍 Recon (+2 cards drawn to Hand!)' : '🔍 Recon (+2 cartas compradas na Mão!)',
-      language === 'en' ? 'Open Hand' : 'Ver Mão',
-      () => setActiveTab('hand')
-    );
+    const drawnCount = actionVarrer();
+    if (drawnCount > 0) {
+      showToast(
+        language === 'en' ? `🔍 Recon (+${drawnCount} cards drawn to Hand!)` : `🔍 Recon (+${drawnCount} cartas compradas na Mão!)`,
+        language === 'en' ? 'Open Hand' : 'Ver Mão',
+        () => setActiveTab('hand')
+      );
+    }
   };
 
   const handleReportTap = () => {
@@ -757,6 +770,7 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                       Patch: {locProg.patchSpeed}
                     </span>
                     <button
+                      disabled={!isMyTurn || pendingTurnAdvance || actionsRemaining < 1}
                       onClick={() => {
                         soundFx.playClick();
                         onOpenProgramSelector();
@@ -764,14 +778,14 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                       style={{
                         minHeight: '36px',
                         padding: '6px 12px',
-                        background: '#FEF3C7',
-                        border: '1.5px solid #D97706',
+                        background: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '#FEF3C7' : '#F3F4F6',
+                        border: `1.5px solid ${isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '#D97706' : '#D1D5DB'}`,
                         borderRadius: '6px',
-                        color: '#92400E',
+                        color: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '#92400E' : '#9CA3AF',
                         fontSize: '11px',
                         fontWeight: 900,
                         fontFamily: 'monospace',
-                        cursor: 'pointer'
+                        cursor: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? 'pointer' : 'not-allowed'
                       }}
                     >
                       🔄 {language === 'en' ? 'Switch Target (1 AP)' : 'Trocar Alvo (1 AP)'}
@@ -1398,6 +1412,7 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                             </button>
                           ) : (
                             <button
+                              disabled={!isMyTurn || pendingTurnAdvance}
                               onClick={() => {
                                 soundFx.playClick();
                                 confirmToolInstall(card.id);
@@ -1410,14 +1425,14 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                               style={{
                                 width: '100%',
                                 minHeight: '44px',
-                                background: '#16A34A',
+                                background: isMyTurn && !pendingTurnAdvance ? '#16A34A' : '#9CA3AF',
                                 color: '#FFFFFF',
                                 border: '1.5px solid #2B2620',
                                 borderRadius: '8px',
                                 fontSize: '12px',
                                 fontWeight: 900,
                                 fontFamily: 'monospace',
-                                cursor: 'pointer'
+                                cursor: isMyTurn && !pendingTurnAdvance ? 'pointer' : 'not-allowed'
                               }}
                             >
                               ✓ {language === 'en' ? 'SACRIFICE THIS TO PAY' : 'PAGAR COM ESTA CARTA'}
@@ -1564,7 +1579,9 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                               )}
 
                               <button
+                                disabled={!isMyTurn}
                                 onClick={() => {
+                                  if (!isMyTurn) return;
                                   if (!needsDiscard) {
                                     const ok = confirm(
                                       language === 'en'
@@ -1580,14 +1597,14 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                                 style={{
                                   minWidth: '42px',
                                   minHeight: '38px',
-                                  background: '#FEE2E2',
-                                  color: '#B91C1C',
-                                  border: '1px solid #DC2626',
+                                  background: isMyTurn ? '#FEE2E2' : '#F3F4F6',
+                                  color: isMyTurn ? '#B91C1C' : '#9CA3AF',
+                                  border: `1px solid ${isMyTurn ? '#DC2626' : '#D1D5DB'}`,
                                   borderRadius: '6px',
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
-                                  cursor: 'pointer'
+                                  cursor: isMyTurn ? 'pointer' : 'not-allowed'
                                 }}
                               >
                                 <Trash2 size={15} />
@@ -1728,11 +1745,15 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
               </button>
 
               {boardPhotoExpanded && (
-                <div style={{ marginTop: '8px', borderRadius: '8px', overflow: 'hidden', border: '1px solid #2B2620' }}>
-                  <img
-                    src="/images/bounty_track_central.jpg"
-                    alt="Honeycomb Track"
-                    style={{ width: '100%', display: 'block' }}
+                <div style={{ marginTop: '8px' }}>
+                  <HoneycombBountyTrack
+                    allPlayers={allPlayers}
+                    playerCount={playerCount}
+                    activePlayerRole={activePlayerRole}
+                    myRole={myRole}
+                    language={language}
+                    onSelectMilestone={(m) => setActiveMilestoneModal(m)}
+                    compact
                   />
                 </div>
               )}
@@ -1797,22 +1818,39 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                         Patch: {lp.patchSpeed}
                       </span>
                       <button
+                        disabled={!isMyTurn || pendingTurnAdvance || Boolean(isSelected) || (!awaitingProgramPick && !isPendingProgram && actionsRemaining < 1)}
                         onClick={() => {
+                          if (isSelected) return;
+                          const isVol = Boolean(playerActiveProgram && !awaitingProgramPick);
+                          if (isVol) {
+                            const msg = myExploitsCount > 0
+                              ? (language === 'en'
+                                  ? `Switch program (costs 1 AP)? Your ${myExploitsCount} deployed exploit(s) will be discarded.`
+                                  : `Trocar de programa (custa 1 AP)? Seus ${myExploitsCount} exploit(s) na mesa serão descartados.`)
+                              : (language === 'en'
+                                  ? 'Switch Corporate Program now (costs 1 AP)?'
+                                  : 'Trocar de Programa Corporativo agora (custa 1 AP)?');
+                            if (!confirm(msg)) return;
+                          }
                           soundFx.playClick();
-                          selectNewProgram(program);
-                          setActiveTab('board');
+                          const ok = selectNewProgram(program);
+                          if (ok) setActiveTab('board');
                         }}
                         style={{
                           minHeight: '38px',
                           padding: '6px 14px',
-                          background: isSelected ? '#059669' : '#1E1B18',
+                          background: isSelected
+                            ? '#059669'
+                            : (isMyTurn && !pendingTurnAdvance && (awaitingProgramPick || isPendingProgram || actionsRemaining >= 1))
+                              ? '#1E1B18'
+                              : '#9CA3AF',
                           color: '#FFFFFF',
                           border: 'none',
                           borderRadius: '6px',
                           fontSize: '11px',
                           fontWeight: 900,
                           fontFamily: 'monospace',
-                          cursor: 'pointer',
+                          cursor: (isSelected || !isMyTurn || pendingTurnAdvance || (!awaitingProgramPick && !isPendingProgram && actionsRemaining < 1)) ? 'not-allowed' : 'pointer',
                           display: 'flex',
                           alignItems: 'center',
                           gap: '5px'
@@ -1820,7 +1858,9 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                       >
                         {isSelected
                           ? (language === 'en' ? '✓ ACTIVE TARGET' : '✓ SEU ALVO ATUAL')
-                          : (language === 'en' ? 'PICK EXPOSED' : 'PEGAR EXPOSTO')}{' '}
+                          : (!awaitingProgramPick && !isPendingProgram)
+                            ? (language === 'en' ? 'SWAP (1 AP)' : 'TROCAR (1 AP)')
+                            : (language === 'en' ? 'PICK EXPOSED' : 'PEGAR EXPOSTO')}{' '}
                         <ArrowRight size={13} />
                       </button>
                     </div>
@@ -1855,25 +1895,39 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
                     : 'Compre um alvo corporativo fechado do topo do baralho sem mexer nos 3 expostos.'}
                 </div>
                 <button
+                  disabled={!isMyTurn || pendingTurnAdvance || (!awaitingProgramPick && !isPendingProgram && actionsRemaining < 1)}
                   onClick={() => {
+                    const isVol = Boolean(playerActiveProgram && !awaitingProgramPick);
+                    if (isVol) {
+                      const msg = myExploitsCount > 0
+                        ? (language === 'en'
+                            ? `Draw surprise program (costs 1 AP)? Your ${myExploitsCount} deployed exploit(s) will be discarded.`
+                            : `Puxar programa surpresa (custa 1 AP)? Seus ${myExploitsCount} exploit(s) na mesa serão descartados.`)
+                        : (language === 'en'
+                            ? 'Draw surprise Corporate Program now (costs 1 AP)?'
+                            : 'Puxar Programa Corporativo surpresa agora (custa 1 AP)?');
+                      if (!confirm(msg)) return;
+                    }
                     soundFx.playClick();
-                    drawSurpriseProgramFromDeck();
-                    setActiveTab('board');
+                    const ok = drawSurpriseProgramFromDeck();
+                    if (ok) setActiveTab('board');
                   }}
                   style={{
                     width: '100%',
                     minHeight: '42px',
-                    background: '#F59E0B',
-                    color: '#1E1B18',
+                    background: (isMyTurn && !pendingTurnAdvance && (awaitingProgramPick || isPendingProgram || actionsRemaining >= 1)) ? '#F59E0B' : '#6B7280',
+                    color: (isMyTurn && !pendingTurnAdvance && (awaitingProgramPick || isPendingProgram || actionsRemaining >= 1)) ? '#1E1B18' : '#E5E7EB',
                     border: 'none',
                     borderRadius: '6px',
                     fontSize: '12px',
                     fontWeight: 900,
                     fontFamily: 'monospace',
-                    cursor: 'pointer'
+                    cursor: (isMyTurn && !pendingTurnAdvance && (awaitingProgramPick || isPendingProgram || actionsRemaining >= 1)) ? 'pointer' : 'not-allowed'
                   }}
                 >
-                  🎲 {language === 'en' ? 'DRAW FROM TOP OF DECK' : 'PUXAR DO TOPO DO DECK'}
+                  🎲 {(!awaitingProgramPick && !isPendingProgram)
+                    ? (language === 'en' ? 'DRAW FROM TOP OF DECK (1 AP)' : 'PUXAR DO TOPO DO DECK (1 AP)')
+                    : (language === 'en' ? 'DRAW FROM TOP OF DECK' : 'PUXAR DO TOPO DO DECK')}
                 </button>
               </div>
             </div>
@@ -2267,8 +2321,14 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
             {/* Cabeçalho do Menu */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #2B2620', paddingBottom: '10px' }}>
               <div>
-                <div style={{ fontSize: '16px', fontWeight: 900, color: '#1E1B18' }}>PWNED! • Menu</div>
-                <div style={{ fontSize: '10px', color: '#685F53' }}>{t('app.version')} — Mobile Edition</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '18px', fontWeight: 900, color: '#1E1B18', letterSpacing: '-0.5px' }}>PWNED!</span>
+                  <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#4B4337' }}>The Bug Bounty Chaos</span>
+                  <span style={{ fontSize: '8.5px', fontWeight: 800, background: '#B45309', color: '#fff', padding: '1px 4px', borderRadius: '3px' }}>{t('app.version')}</span>
+                </div>
+                <div style={{ fontSize: '9.5px', fontStyle: 'italic', color: '#7E7362', fontFamily: 'var(--font-sans, sans-serif)', marginTop: '2px' }}>
+                  Find it. Report it. Get paid.
+                </div>
               </div>
               <button
                 onClick={() => setDrawerOpen(false)}

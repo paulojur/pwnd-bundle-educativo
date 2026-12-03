@@ -31,6 +31,7 @@ export const BoardHand: React.FC = () => {
     currentScopeOptions,
     actionSocialPhishing,
     allPlayers,
+    playerCount,
     myRole
   } = useBoardGame();
 
@@ -85,26 +86,32 @@ export const BoardHand: React.FC = () => {
     }
 
     if (card.type === 'exploit') {
-      actionInfiltrar(card.id);
-      setLastActionText(
-        language === 'en'
-          ? `EXPLOIT Action: Card "${card.name}" deployed onto the table! (1 AP spent)`
-          : `Ação EXPLOIT: Carta "${card.name}" baixada na mesa! (1 AP gasto)`
-      );
+      const ok = actionInfiltrar(card.id);
+      if (ok) {
+        setLastActionText(
+          language === 'en'
+            ? `EXPLOIT Action: Card "${card.name}" deployed onto the table! (${freeExploitDeploysRemaining > 0 ? '0 AP bonus' : '1 AP spent'})`
+            : `Ação EXPLOIT: Carta "${card.name}" baixada na mesa! (${freeExploitDeploysRemaining > 0 ? '0 AP bônus' : '1 AP gasto'})`
+        );
+      }
     } else if (card.type === 'tool') {
-      moveCardToToolsRack(card.id);
-      setLastActionText(
-        language === 'en'
-          ? `Tool "${card.name}" installed in the Tools Rack!`
-          : `Ferramenta "${card.name}" alocada no Tools Rack!`
-      );
+      const ok = moveCardToToolsRack(card.id);
+      if (ok) {
+        setLastActionText(
+          language === 'en'
+            ? `Tool "${card.name}" ready/installed in the Tools Rack!`
+            : `Ferramenta "${card.name}" selecionada/alocada no Tools Rack!`
+        );
+      }
     } else if (card.type === 'defuse') {
-      moveCardToDefuseSlot(card.id);
-      setLastActionText(
-        language === 'en'
-          ? `Safeguard "${card.name}" allocated in the Safeguard Slot!`
-          : `Safeguard "${card.name}" alocada no Safeguard Slot!`
-      );
+      const ok = moveCardToDefuseSlot(card.id);
+      if (ok) {
+        setLastActionText(
+          language === 'en'
+            ? `Safeguard "${card.name}" allocated in the Safeguard Slot!`
+            : `Safeguard "${card.name}" alocada no Safeguard Slot!`
+        );
+      }
     }
     setSelectedCardIds([]);
   };
@@ -408,7 +415,8 @@ export const BoardHand: React.FC = () => {
                           e.stopPropagation();
                           confirmToolInstall(card.id);
                         }}
-                        style={{ flex: 1, padding: '7px 5px', background: '#16A34A', color: '#FFFFFF', border: 'none', borderRadius: '4px', fontSize: '9px', fontWeight: '900', fontFamily: 'monospace', cursor: 'pointer' }}
+                        disabled={!isMyTurn}
+                        style={{ flex: 1, padding: '7px 5px', background: isMyTurn ? '#16A34A' : '#9CA3AF', color: '#FFFFFF', border: 'none', borderRadius: '4px', fontSize: '9px', fontWeight: '900', fontFamily: 'monospace', cursor: isMyTurn ? 'pointer' : 'not-allowed' }}
                       >
                         {language === 'en' ? '✓ PAY WITH THIS' : '✓ PAGAR COM ESTA'}
                       </button>
@@ -495,7 +503,7 @@ export const BoardHand: React.FC = () => {
                           onClick={(e) => {
                             e.stopPropagation();
                             soundFx.playClick();
-                            const availableOpponents = allPlayers.filter(p => p.id !== myRole && p.hand.length > 0);
+                            const availableOpponents = allPlayers.slice(0, playerCount).filter(p => p.id !== myRole && p.hand.length > 0);
                             if (availableOpponents.length === 0) {
                               alert(language === 'en' ? 'No opponent has cards in hand for Phishing!' : 'Nenhum oponente possui cartas na mão para o Phishing!');
                               return;
@@ -530,14 +538,17 @@ export const BoardHand: React.FC = () => {
                             soundFx.playClick();
                             discardCardFromHand(card.id);
                           }}
-                          title={language === 'en' ? 'Discard this card' : 'Descartar esta carta'}
+                          disabled={!isMyTurn}
+                          title={!isMyTurn
+                            ? (language === 'en' ? 'Wait for your turn to discard' : 'Aguarde a sua vez para descartar')
+                            : (language === 'en' ? 'Discard this card' : 'Descartar esta carta')}
                           style={{
                             padding: '6px 8px',
-                            background: '#FEE2E2',
-                            color: '#B91C1C',
-                            border: '1px solid #B91C1C',
+                            background: isMyTurn ? '#FEE2E2' : '#F3F4F6',
+                            color: isMyTurn ? '#B91C1C' : '#9CA3AF',
+                            border: `1px solid ${isMyTurn ? '#B91C1C' : '#D1D5DB'}`,
                             borderRadius: '4px',
-                            cursor: 'pointer',
+                            cursor: isMyTurn ? 'pointer' : 'not-allowed',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center'
@@ -598,6 +609,7 @@ export const BoardHand: React.FC = () => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '18px' }}>
               {allPlayers
+                .slice(0, playerCount)
                 .filter(p => p.id !== myRole && p.hand.length > 0)
                 .map(opp => (
                   <button

@@ -150,7 +150,8 @@ const CATEGORY_COLORS: Record<string, { bg: string; border: string; text: string
   EVENT: { bg: '#FAE8FF', border: '#C026D3', text: '#86198F', icon: '🚨' },
   ALERT: { bg: '#FFE4E6', border: '#E11D48', text: '#9F1239', icon: '🐞' },
   ARCHETYPE: { bg: '#F3E8FF', border: '#9333EA', text: '#6B21A8', icon: '★' },
-  TURN: { bg: '#F3F4F6', border: '#9CA3AF', text: '#374151', icon: '⏩' }
+  TURN: { bg: '#F3F4F6', border: '#9CA3AF', text: '#374151', icon: '⏩' },
+  FEEDBACK: { bg: '#FEF3C7', border: '#D97706', text: '#92400E', icon: '💬' }
 };
 
 export const ObserverMetricsModal: React.FC<ObserverMetricsModalProps> = ({ isOpen, onClose }) => {
@@ -1289,6 +1290,8 @@ export const DeckPeekModal: React.FC = () => {
                         ? (mode === 'hexKitchen' || mode === 'panoptico'
                             ? (language === 'en' ? 'DISCARD' : 'DESCARTAR')
                             : (language === 'en' ? 'YOUR PICK' : 'SUA ESCOLHA'))
+                        : mode === 'noobTool'
+                        ? (language === 'en' ? 'BOTTOM OF DECK' : 'FUNDO DO DECK')
                         : (language === 'en' ? `#${topPos} FROM TOP` : `${topPos}ª DO TOPO`)}
                     </span>
                   </div>
@@ -1309,6 +1312,8 @@ export const DeckPeekModal: React.FC = () => {
                 <div style={{ marginTop: '10px', paddingTop: '6px', borderTop: '1px solid #E2D7C5', fontSize: '9px', fontWeight: '800', color: isPicked ? '#92400E' : '#0369A1', textAlign: 'center' }}>
                   {isPicked
                     ? `✓ ${actionLabel}`
+                    : mode === 'noobTool'
+                    ? (language === 'en' ? 'Goes to bottom of Tool Deck' : 'Vai para o fundo do Tool Deck')
                     : (language === 'en' ? `Returns to top (#${topPos} position)` : `Volta para o topo (${topPos}ª posição)`)}
                 </div>
               </div>
@@ -1316,7 +1321,7 @@ export const DeckPeekModal: React.FC = () => {
           })}
         </div>
 
-        {orderedRemaining.length === 2 && (
+        {orderedRemaining.length === 2 && mode !== 'noobTool' && (
           <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '14px' }}>
             <button
               onClick={() => { soundFx.playClick(); setFlipRemainingOrder(prev => !prev); }}
@@ -1359,7 +1364,9 @@ export const DeckPeekModal: React.FC = () => {
             cursor: 'pointer'
           }}
         >
-          {language === 'en' ? '✅ CONFIRM CHOICE AND TOP ORDER' : '✅ CONFIRMAR ESCOLHA E ORDEM DO TOPO'}
+          {mode === 'noobTool'
+            ? (language === 'en' ? '✅ CONFIRM PICKED TOOL' : '✅ CONFIRMAR TOOL ESCOLHIDA')
+            : (language === 'en' ? '✅ CONFIRM CHOICE AND TOP ORDER' : '✅ CONFIRMAR ESCOLHA E ORDEM DO TOPO')}
         </button>
       </div>
     </div>

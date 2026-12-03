@@ -8,6 +8,8 @@ import { BountyLedgerModal } from './BountyLedgerModal';
 
 export const ActionPointsBar: React.FC = () => {
   const [isLedgerOpen, setIsLedgerOpen] = useState(false);
+  const [phishingPickerOpen, setPhishingPickerOpen] = useState(false);
+  const [selectedPhishCardId, setSelectedPhishCardId] = useState<string>('');
   const { language, t } = useLanguage();
   const {
     playerScore,
@@ -18,11 +20,13 @@ export const ActionPointsBar: React.FC = () => {
     setMyRole,
     currentPlayer,
     allPlayers,
+    playerCount,
     actionVarrer,
     actionReportar,
     triggerManualDiceRoll,
     endTurn,
     needsDiscard,
+    pendingTurnAdvance,
     actionsRemaining,
     deployedExploits,
     playerSafeguardSlot,
@@ -31,7 +35,10 @@ export const ActionPointsBar: React.FC = () => {
     roomCode
   } = useBoardGame();
 
-  const myExploitsCount = deployedExploits.filter(e => e.playerId === myRole).length;
+  const myDeployedExploits = deployedExploits.filter(e => e.playerId === myRole);
+  const myExploitsCount = myDeployedExploits.length;
+  const hasNoisyOnTable = myDeployedExploits.some(e => e.card.isNoisy);
+  const phishingOpponents = allPlayers.slice(0, playerCount).filter(p => p.id !== myRole && p.hand.length > 0);
 
   return (
     <div style={{ marginBottom: '22px' }}>
@@ -230,13 +237,15 @@ export const ActionPointsBar: React.FC = () => {
             </div>
           )}
 
-          {isMyTurn && actionsRemaining === 0 && myExploitsCount > 0 && (
+          {isMyTurn && actionsRemaining === 0 && myExploitsCount > 0 && !pendingTurnAdvance && (
             <div style={{ background: '#FEF3C7', border: '1.5px solid #D97706', color: '#92400E', padding: '6px 14px', borderRadius: '6px', fontSize: '11px', fontWeight: '900', fontFamily: 'monospace' }}>
-              🎲 {language === 'en' ? 'All 3 actions spent! Pass turn to resolve Stealth Patch (3D6).' : 'Suas 3 Ações terminaram! Encerre o turno para rolar o Patch Stealth (3D6).'}
+              🎲 {hasNoisyOnTable
+                ? (language === 'en' ? 'All 3 actions spent! Pass turn to resolve Noisy Patch (2D6).' : 'Suas 3 Ações terminaram! Encerre o turno para rolar o Patch Noisy (2D6).')
+                : (language === 'en' ? 'All 3 actions spent! Pass turn to resolve Stealth Patch (3D6).' : 'Suas 3 Ações terminaram! Encerre o turno para rolar o Patch Stealth (3D6).')}
             </div>
           )}
 
-          {isMyTurn && actionsRemaining === 0 && myExploitsCount === 0 && (
+          {isMyTurn && actionsRemaining === 0 && myExploitsCount === 0 && !pendingTurnAdvance && (
             <div style={{ background: '#DCFCE7', border: '1.5px solid #166534', color: '#166534', padding: '6px 14px', borderRadius: '6px', fontSize: '11px', fontWeight: '900', fontFamily: 'monospace' }}>
               🕶️ {language === 'en' ? '3 Actions spent! Pass turn in Stealth Mode to remove 1 Alert token (🐞).' : '3 Ações gastas! Passe o turno no Modo Furtivo para remover 1 Alerta (🐞).'}
             </div>
@@ -245,22 +254,22 @@ export const ActionPointsBar: React.FC = () => {
           {/* 1. RECON (1 AP) -> COMPRA 2 CARTAS */}
           <button
             onClick={() => { soundFx.playClick(); actionVarrer(); }}
-            disabled={!isMyTurn || actionsRemaining < 1}
+            disabled={!isMyTurn || pendingTurnAdvance || actionsRemaining < 1}
             title={t('actions.reconTooltip')}
             style={{
               padding: '10px 16px',
-              background: isMyTurn && actionsRemaining >= 1 ? '#0284C7' : '#E2E8F0',
-              color: isMyTurn && actionsRemaining >= 1 ? '#FFFFFF' : '#94A3B8',
+              background: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '#0284C7' : '#E2E8F0',
+              color: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '#FFFFFF' : '#94A3B8',
               border: '1.5px solid #2B2620',
               borderRadius: '6px',
               fontWeight: '900',
               fontFamily: 'monospace',
               fontSize: '12px',
-              cursor: isMyTurn && actionsRemaining >= 1 ? 'pointer' : 'not-allowed',
+              cursor: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              boxShadow: isMyTurn && actionsRemaining >= 1 ? '0 2px 5px rgba(2, 132, 199, 0.3)' : 'none'
+              boxShadow: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 ? '0 2px 5px rgba(2, 132, 199, 0.3)' : 'none'
             }}
           >
             <Search size={15} /> {t('actions.recon')}
@@ -284,43 +293,51 @@ export const ActionPointsBar: React.FC = () => {
           {/* 3. REPORT (2 AP) */}
           <button
             onClick={() => { soundFx.playClick(); actionReportar(); }}
-            disabled={!isMyTurn || actionsRemaining < 2 || myExploitsCount === 0}
+            disabled={!isMyTurn || pendingTurnAdvance || actionsRemaining < 2 || myExploitsCount === 0}
             title={myExploitsCount === 0 ? (language === 'en' ? 'You need at least 1 active exploit on table to report!' : 'Você precisa ter pelo menos 1 Exploit na mesa para reportar!') : t('actions.reportTooltip')}
             style={{
               padding: '10px 18px',
-              background: isMyTurn && actionsRemaining >= 2 && myExploitsCount > 0 ? '#16A34A' : '#E2E8F0',
-              color: isMyTurn && actionsRemaining >= 2 && myExploitsCount > 0 ? '#FFFFFF' : '#94A3B8',
+              background: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 2 && myExploitsCount > 0 ? '#16A34A' : '#E2E8F0',
+              color: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 2 && myExploitsCount > 0 ? '#FFFFFF' : '#94A3B8',
               border: '1.5px solid #2B2620',
               borderRadius: '6px',
               fontWeight: '900',
               fontFamily: 'monospace',
               fontSize: '12px',
-              cursor: isMyTurn && actionsRemaining >= 2 && myExploitsCount > 0 ? 'pointer' : 'not-allowed',
+              cursor: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 2 && myExploitsCount > 0 ? 'pointer' : 'not-allowed',
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              boxShadow: isMyTurn && actionsRemaining >= 2 && myExploitsCount > 0 ? '0 2px 6px rgba(22, 163, 74, 0.4)' : 'none'
+              boxShadow: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 2 && myExploitsCount > 0 ? '0 2px 6px rgba(22, 163, 74, 0.4)' : 'none'
             }}
           >
             <Send size={15} /> {t('actions.report')}
           </button>
 
-          {/* Habilidade Social Engineer (Phishing) */}
+          {/* Habilidade Social Engineer (Phishing — abre seletor de carta + vítima) */}
           {currentPlayer?.archetype?.id?.includes('social-engineer') && (
             <button
-              onClick={() => { soundFx.playClick(); actionSocialPhishing && actionSocialPhishing(); }}
-              disabled={!isMyTurn || actionsRemaining < 1 || currentPlayer.hand.length === 0}
-              title={language === 'en' ? 'Phishing: Pull 1 random card from an opponent\'s hand and give 1 card from your hand to them' : 'Phishing: Puxe 1 carta aleatória da mão de um oponente e entregue 1 da sua mão para ele'}
+              onClick={() => {
+                soundFx.playClick();
+                if (phishingOpponents.length === 0) {
+                  alert(language === 'en' ? 'No opponent has cards in hand for Phishing!' : 'Nenhum oponente possui cartas na mão para o Phishing!');
+                  return;
+                }
+                setSelectedPhishCardId(currentPlayer.hand[0]?.id || '');
+                setPhishingPickerOpen(true);
+              }}
+              disabled={!isMyTurn || pendingTurnAdvance || actionsRemaining < 1 || currentPlayer.hand.length === 0}
+              title={language === 'en' ? 'Phishing: Choose 1 card from your hand to give and pull 1 random card from the chosen opponent' : 'Phishing: Escolha 1 carta da sua mão para entregar e puxar 1 carta aleatória do oponente escolhido'}
               style={{
                 padding: '10px 14px',
-                background: isMyTurn && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? '#EC4899' : '#E2E8F0',
-                color: isMyTurn && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? '#FFFFFF' : '#94A3B8',
+                background: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? '#EC4899' : '#E2E8F0',
+                color: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? '#FFFFFF' : '#94A3B8',
                 border: '1.5px solid #2B2620',
                 borderRadius: '6px',
                 fontWeight: '800',
                 fontFamily: 'monospace',
                 fontSize: '11px',
-                cursor: isMyTurn && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? 'pointer' : 'not-allowed',
+                cursor: isMyTurn && !pendingTurnAdvance && actionsRemaining >= 1 && currentPlayer.hand.length > 0 ? 'pointer' : 'not-allowed',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '5px'
@@ -382,6 +399,114 @@ export const ActionPointsBar: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {phishingPickerOpen && (
+        <div
+          onClick={() => setPhishingPickerOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.65)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 99999
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '460px',
+              width: '92%',
+              maxHeight: '88dvh',
+              overflowY: 'auto',
+              padding: '22px',
+              background: '#FAF6EE',
+              border: '2.5px solid #BE185D',
+              borderRadius: '12px',
+              boxShadow: '0 16px 40px rgba(0,0,0,0.45)',
+              color: '#1E1B18',
+              fontFamily: 'monospace'
+            }}
+          >
+            <h3 style={{ fontSize: '15px', fontWeight: '900', color: '#BE185D', margin: '0 0 10px 0' }}>
+              🎭 {language === 'en' ? 'PHISHING (1 AP): CHOOSE CARD & TARGET' : 'PHISHING (1 AP): ESCOLHA CARTA E VÍTIMA'}
+            </h3>
+            <div style={{ fontSize: '11px', fontWeight: '800', color: '#4B4337', marginBottom: '6px' }}>
+              {language === 'en' ? '1. Select card to give from your hand:' : '1. Selecione qual carta da sua mão entregar:'}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '14px', maxHeight: '160px', overflowY: 'auto' }}>
+              {currentPlayer.hand.map(c => {
+                const active = selectedPhishCardId === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => { soundFx.playClick(); setSelectedPhishCardId(c.id); }}
+                    style={{
+                      padding: '7px 10px',
+                      textAlign: 'left',
+                      background: active ? '#FCE7F3' : '#FFFFFF',
+                      border: active ? '2px solid #BE185D' : '1px solid #D6CBB8',
+                      borderRadius: '6px',
+                      fontFamily: 'monospace',
+                      fontSize: '11px',
+                      fontWeight: active ? '900' : '700',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {active ? '✓ ' : ''}{c.icon} {c.name} {c.vulnClass ? `[${c.vulnClass}]` : ''}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: '11px', fontWeight: '800', color: '#4B4337', marginBottom: '6px' }}>
+              {language === 'en' ? '2. Pick victim opponent:' : '2. Escolha o oponente alvo:'}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' }}>
+              {phishingOpponents.map(opp => (
+                <button
+                  key={opp.id}
+                  type="button"
+                  disabled={!selectedPhishCardId}
+                  onClick={() => {
+                    soundFx.playClick();
+                    actionSocialPhishing?.(selectedPhishCardId, opp.id);
+                    setPhishingPickerOpen(false);
+                  }}
+                  style={{
+                    padding: '9px 12px',
+                    background: '#FFFFFF',
+                    border: `2px solid ${opp.color || '#2B2620'}`,
+                    borderRadius: '7px',
+                    cursor: selectedPhishCardId ? 'pointer' : 'not-allowed',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontFamily: 'monospace',
+                    fontWeight: '900',
+                    fontSize: '11.5px',
+                    color: opp.color || '#1E1B18'
+                  }}
+                >
+                  <span>{getLocalizedPlayerName(opp.name, language)}</span>
+                  <span style={{ color: '#4B4337', fontSize: '10.5px' }}>🃏 {opp.hand.length} →</span>
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setPhishingPickerOpen(false)}
+                style={{ padding: '7px 14px', background: '#E2D7C5', border: '1.5px solid #2B2620', borderRadius: '6px', fontWeight: '800', fontSize: '11px', fontFamily: 'monospace', cursor: 'pointer' }}
+              >
+                {language === 'en' ? 'Cancel' : 'Cancelar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isLedgerOpen && (
         <BountyLedgerModal
