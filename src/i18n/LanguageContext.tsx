@@ -13,8 +13,15 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
     try {
+      const urlLang = new URLSearchParams(window.location.search).get('lang')?.toLowerCase();
+      if (urlLang === 'en' || urlLang === 'pt') {
+        localStorage.setItem('pwnd_lang', urlLang);
+        return urlLang;
+      }
       const saved = localStorage.getItem('pwnd_lang');
       if (saved === 'en' || saved === 'pt') return saved;
+      const browserLang = (navigator.language || '').toLowerCase();
+      if (browserLang && !browserLang.startsWith('pt')) return 'en';
     } catch {
       // Fallback
     }

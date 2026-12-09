@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Lock, ShieldAlert, KeyRound, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 // Hash SHA-256 padrão para a senha inicial: "pwnd-playtest-2026"
 // Para trocar a senha, basta gerar o SHA-256 da nova palavra e substituir aqui ou no .env
@@ -18,6 +19,8 @@ interface PlaytestGateProps {
 }
 
 export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
+  const { language, setLanguage } = useLanguage();
+  const isEn = language === 'en';
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +37,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!passwordInput.trim()) {
-      setError('Por favor, informe a chave de acesso.');
+      setError(isEn ? 'Please enter the playtest access key.' : 'Por favor, informe a chave de acesso.');
       return;
     }
 
@@ -49,10 +52,10 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
         sessionStorage.setItem(AUTH_STORAGE_KEY, 'granted');
         setIsAuthenticated(true);
       } else {
-        setError('Acesso negado: Chave de segurança inválida.');
+        setError(isEn ? 'Access denied: invalid security key.' : 'Acesso negado: Chave de segurança inválida.');
       }
     } catch (err) {
-      setError('Falha ao validar credencial criptográfica.');
+      setError(isEn ? 'Failed to validate cryptographic credential.' : 'Falha ao validar credencial criptográfica.');
     } finally {
       setIsVerifying(false);
     }
@@ -89,8 +92,58 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
             position: 'relative'
           }}
         >
+          {/* Language Switcher Pill */}
+          <div
+            style={{
+              position: 'absolute',
+              top: '14px',
+              right: '14px',
+              display: 'flex',
+              gap: '4px',
+              background: '#090c13',
+              border: '1px solid #222d42',
+              borderRadius: '6px',
+              padding: '3px'
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => { setLanguage('pt'); setError(null); }}
+              style={{
+                padding: '3px 8px',
+                borderRadius: '4px',
+                border: 'none',
+                background: !isEn ? '#39d353' : 'transparent',
+                color: !isEn ? '#07090e' : '#94a3b8',
+                fontSize: '11px',
+                fontWeight: '800',
+                fontFamily: 'var(--font-mono, monospace)',
+                cursor: 'pointer'
+              }}
+            >
+              🇧🇷 PT
+            </button>
+            <button
+              type="button"
+              onClick={() => { setLanguage('en'); setError(null); }}
+              style={{
+                padding: '3px 8px',
+                borderRadius: '4px',
+                border: 'none',
+                background: isEn ? '#39d353' : 'transparent',
+                color: isEn ? '#07090e' : '#94a3b8',
+                fontSize: '11px',
+                fontWeight: '800',
+                fontFamily: 'var(--font-mono, monospace)',
+                cursor: 'pointer'
+              }}
+            >
+              🇺🇸 EN
+            </button>
+          </div>
+
           {/* Header Icon */}
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '20px', marginTop: '10px' }}>
             <div
               style={{
                 width: '64px',
@@ -126,7 +179,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
               }}
             >
               <ShieldAlert size={13} />
-              PLAYTEST PRIVADO • PROTÓTIPO
+              {isEn ? 'PRIVATE PLAYTEST • PROTOTYPE' : 'PLAYTEST PRIVADO • PROTÓTIPO'}
             </span>
           </div>
 
@@ -141,7 +194,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
               letterSpacing: '1px'
             }}
           >
-            PWNED! — Acesso Restrito
+            {isEn ? 'PWNED! — Restricted Access' : 'PWNED! — Acesso Restrito'}
           </h1>
 
           <p
@@ -154,7 +207,9 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
               fontFamily: 'var(--font-sans, sans-serif)'
             }}
           >
-            Este ambiente contém materiais e mecânicas proprietárias sob teste. O acesso é exclusivo para playtesters e parceiros autorizados.
+            {isEn
+              ? 'This environment contains proprietary prototype materials and mechanics under evaluation. Access is restricted to authorized playtesters and publishing partners.'
+              : 'Este ambiente contém materiais e mecânicas proprietárias sob teste. O acesso é exclusivo para playtesters e parceiros autorizados.'}
           </p>
 
           <form onSubmit={handleUnlock}>
@@ -176,7 +231,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
                 type={showPassword ? 'text' : 'password'}
                 value={passwordInput}
                 onChange={e => setPasswordInput(e.target.value)}
-                placeholder="Insira a chave do playtest..."
+                placeholder={isEn ? 'Enter playtest access key...' : 'Insira a chave do playtest...'}
                 autoFocus
                 style={{
                   width: '100%',
@@ -208,7 +263,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
                   display: 'flex',
                   padding: '4px'
                 }}
-                title={showPassword ? 'Ocultar' : 'Exibir'}
+                title={showPassword ? (isEn ? 'Hide' : 'Ocultar') : (isEn ? 'Show' : 'Exibir')}
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
@@ -253,9 +308,9 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
                 transition: 'opacity 0.2s'
               }}
             >
-              {isVerifying ? 'Autenticando...' : (
+              {isVerifying ? (isEn ? 'Authenticating...' : 'Autenticando...') : (
                 <>
-                  <span>Desbloquear Playtest</span>
+                  <span>{isEn ? 'Unlock Playtest' : 'Desbloquear Playtest'}</span>
                   <ArrowRight size={16} />
                 </>
               )}
@@ -272,7 +327,9 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
               color: '#64748b'
             }}
           >
-            PWNED! Bug Bounty Chaos &bull; Todos os direitos reservados.
+            {isEn
+              ? 'PWNED! The Bug Bounty Chaos • All rights reserved.'
+              : 'PWNED! The Bug Bounty Chaos • Todos os direitos reservados.'}
           </div>
         </div>
       </div>
@@ -291,12 +348,14 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
           pointerEvents: 'none',
           zIndex: 99998,
           opacity: 0.035,
-          backgroundImage: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='240' viewBox='0 0 420 240'><text x='50%' y='50%' text-anchor='middle' fill='%23ffffff' font-family='monospace' font-weight='bold' font-size='13' transform='rotate(-25 210 120)'>PWNED! PROTÓTIPO EM TESTE • CÓPIA PROIBIDA</text></svg>")`,
+          backgroundImage: isEn
+            ? `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='240' viewBox='0 0 420 240'><text x='50%' y='50%' text-anchor='middle' fill='%23ffffff' font-family='monospace' font-weight='bold' font-size='13' transform='rotate(-25 210 120)'>PWNED! PLAYTEST PROTOTYPE • DO NOT DISTRIBUTE</text></svg>")`
+            : `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='240' viewBox='0 0 420 240'><text x='50%' y='50%' text-anchor='middle' fill='%23ffffff' font-family='monospace' font-weight='bold' font-size='13' transform='rotate(-25 210 120)'>PWNED! PROTÓTIPO EM TESTE • CÓPIA PROIBIDA</text></svg>")`,
           backgroundRepeat: 'repeat'
         }}
       />
 
-      {/* Discret top security badge */}
+      {/* Discret corner security badge */}
       <div
         className="playtest-corner-badge"
         style={{
@@ -319,13 +378,13 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
         }}
       >
         <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#39d353' }}></span>
-        <span>PLAYTEST PRIVADO (V1.4)</span>
+        <span>{isEn ? 'PRIVATE PLAYTEST (V1.4)' : 'PLAYTEST PRIVADO (V1.4)'}</span>
         <button
           onClick={() => {
             sessionStorage.removeItem(AUTH_STORAGE_KEY);
             window.location.reload();
           }}
-          title="Bloquear sessão de playtest"
+          title={isEn ? 'Lock playtest session' : 'Bloquear sessão de playtest'}
           style={{
             background: 'none',
             border: 'none',
@@ -336,7 +395,7 @@ export const PlaytestGate: React.FC<PlaytestGateProps> = ({ children }) => {
             marginLeft: '4px'
           }}
         >
-          sair
+          {isEn ? 'lock' : 'sair'}
         </button>
       </div>
 

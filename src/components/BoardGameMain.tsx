@@ -13,11 +13,13 @@ import { ProgramSelectorModal } from './ProgramSelectorModal';
 import { ObserverMetricsModal, DeckPeekModal, computeMatchHighlights } from './ObserverMetricsModal';
 import { MobileGameLayout } from './MobileGameLayout';
 import { RoomChatWidget } from './RoomChatWidget';
+import { WelcomeStartModal } from './WelcomeStartModal';
+import { TableActionToast } from './TableActionToast';
 import { useIsMobile } from '../utils/useIsMobile';
 import { ARCHETYPES, PROGRAM_CARDS, ProgramCard } from '../data/cardsData';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getLocalizedPlayerName, getLocalizedArchetype, getLocalizedProgram } from '../i18n/cardTranslations';
-import { Layers, RefreshCw, Eye, Users, ShieldAlert, Globe, Printer, BookOpen, Trophy, Home, HelpCircle, ArrowLeft, Activity, LogOut } from 'lucide-react';
+import { Layers, RefreshCw, Eye, Users, ShieldAlert, Globe, Printer, BookOpen, Trophy, Home, HelpCircle, ArrowLeft, Activity, LogOut, MoreVertical } from 'lucide-react';
 import { soundFx } from '../utils/audio';
 import { supabaseSync } from '../utils/supabaseSync';
 
@@ -111,7 +113,26 @@ const BoardGameContent: React.FC = () => {
   const [playerAidModalOpen, setPlayerAidModalOpen] = useState<boolean>(false);
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [observerModalOpen, setObserverModalOpen] = useState<boolean>(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState<boolean>(false);
+  const [welcomeModalOpen, setWelcomeModalOpen] = useState<boolean>(() => {
+    try {
+      const hasRoomParam = Boolean(new URLSearchParams(window.location.search).get('room'));
+      if (hasRoomParam) return false;
+      return sessionStorage.getItem('pwnd_welcome_seen_v1') !== '1';
+    } catch {
+      return false;
+    }
+  });
   const [voluntaryProgramModalOpen, setVoluntaryProgramModalOpen] = useState<boolean>(false);
+
+  const dismissWelcome = () => {
+    try {
+      sessionStorage.setItem('pwnd_welcome_seen_v1', '1');
+    } catch {
+      // ignore
+    }
+    setWelcomeModalOpen(false);
+  };
   const isMobileViewport = useIsMobile(820);
   const [forceDesktopView, setForceDesktopView] = useState<boolean>(false);
   const showMobileLayout = isMobileViewport && !forceDesktopView;
@@ -418,7 +439,9 @@ const BoardGameContent: React.FC = () => {
           borderRadius: '10px',
           marginBottom: '14px',
           boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-          overflow: 'hidden'
+          overflow: 'visible',
+          position: 'relative',
+          zIndex: 40
         }}
       >
         {/* ROW 1: BRAND LOGO + VIEW TABS + UTILITIES (ONLINE / LANG / RESET) */}
@@ -768,29 +791,8 @@ const BoardGameContent: React.FC = () => {
             </div>
           </div>
 
-          {/* DIREITA: OBSERVADOR / AJUDA / MANUAL / PRINT */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              onClick={() => { soundFx.playClick(); setObserverModalOpen(true); }}
-              title={language === 'en' ? 'Observer Metrics & Full Telemetry Log' : 'Métricas do Observador & Log Completo de Telemetria'}
-              style={{
-                padding: '5px 10px',
-                background: '#0F172A',
-                color: '#38BDF8',
-                border: '1.5px solid #0284C7',
-                borderRadius: '5px',
-                fontSize: '11px',
-                fontWeight: '900',
-                fontFamily: 'monospace',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-            >
-              <Activity size={13} /> {language === 'en' ? `🔭 Observer (${auditLogs.length})` : `🔭 Observador (${auditLogs.length})`}
-            </button>
-
+          {/* DIREITA: AJUDA / MANUAL / MENU DISCRETO (OBSERVADOR) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative' }}>
             <button
               onClick={() => { soundFx.playClick(); setPlayerAidModalOpen(true); }}
               title={t('playerAid.title')}
@@ -835,6 +837,116 @@ const BoardGameContent: React.FC = () => {
             >
               <BookOpen size={13} /> {t('nav.manual')}
             </button>
+
+            <div style={{ position: 'relative' }}>
+              <button
+                onClick={() => { soundFx.playClick(); setToolsMenuOpen(prev => !prev); }}
+                title={language === 'en' ? 'More options' : 'Mais opções'}
+                aria-label={language === 'en' ? 'More options' : 'Mais opções'}
+                style={{
+                  padding: '5px 7px',
+                  background: toolsMenuOpen ? '#E7DFCE' : '#FAF6EE',
+                  color: '#685F53',
+                  border: '1.5px solid rgba(43,38,32,0.35)',
+                  borderRadius: '5px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
+                <MoreVertical size={14} />
+              </button>
+
+              {toolsMenuOpen && (
+                <>
+                  <div
+                    onClick={() => setToolsMenuOpen(false)}
+                    style={{ position: 'fixed', inset: 0, zIndex: 998 }}
+                  />
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: 0,
+                      top: 'calc(100% + 6px)',
+                      minWidth: '215px',
+                      background: '#FAF6EE',
+                      border: '2px solid #2B2620',
+                      borderRadius: '8px',
+                      boxShadow: '0 10px 25px rgba(0,0,0,0.2)',
+                      padding: '6px',
+                      zIndex: 999,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      fontFamily: 'monospace'
+                    }}
+                  >
+                    <button
+                      onClick={() => {
+                        soundFx.playClick();
+                        setToolsMenuOpen(false);
+                        setWelcomeModalOpen(true);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        background: 'transparent',
+                        color: '#1E1B18',
+                        border: 'none',
+                        borderRadius: '5px',
+                        fontSize: '11.5px',
+                        fontWeight: '800',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        textAlign: 'left'
+                      }}
+                      onMouseEnter={e => { e.currentTarget.style.background = '#EFE7D6'; }}
+                      onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                    >
+                      <Home size={13} color="#16A34A" />
+                      {language === 'en' ? 'Start Screen' : 'Tela Inicial'}
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        soundFx.playClick();
+                        setToolsMenuOpen(false);
+                        setObserverModalOpen(true);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        background: 'transparent',
+                        color: '#1E1B18',
+                        border: 'none',
+                        borderRadius: '5px',
+                        fontSize: '11.5px',
+                        fontWeight: '800',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        textAlign: 'left'
+                      }}
+                      onMouseEnter={e => { e.currentTarget.style.background = '#EFE7D6'; }}
+                      onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Activity size={13} color="#0284C7" />
+                        {language === 'en' ? 'Observer & Metrics' : 'Observador & Métricas'}
+                      </span>
+                      <span style={{ fontSize: '10px', color: '#685F53', background: '#E7DFCE', padding: '1px 5px', borderRadius: '4px' }}>
+                        {auditLogs.length}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -854,16 +966,16 @@ const BoardGameContent: React.FC = () => {
               cursor: 'pointer',
               borderTop: '1px solid #1E293B'
             }}
-            title={language === 'en' ? 'Click to open the full Observer Metrics panel' : 'Clique para abrir o painel completo de Métricas do Observador'}
+            title={language === 'en' ? 'Click to view match history' : 'Clique para ver o histórico da partida'}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
-              <span style={{ color: '#38BDF8', fontWeight: 900 }}>[LOG R{auditLogs[0].round}]</span>
+              <span style={{ color: '#38BDF8', fontWeight: 900 }}>[R{auditLogs[0].round}]</span>
               <span style={{ color: '#FACC15', fontWeight: 800 }}>{getLocalizedPlayerName(auditLogs[0].playerName || '', language)} {auditLogs[0].archetypeName ? `(${auditLogs[0].archetypeName}):` : ':'}</span>
               <span style={{ color: '#F8FAFC', fontWeight: 700 }}>{auditLogs[0].title}</span>
               <span style={{ color: '#94A3B8' }}>- {auditLogs[0].details}</span>
             </div>
-            <span style={{ color: '#38BDF8', fontWeight: 800, flexShrink: 0, marginLeft: '10px' }}>
-              {language === 'en' ? 'View Full History →' : 'Ver Histórico Completo →'}
+            <span style={{ color: '#94A3B8', fontWeight: 700, flexShrink: 0, marginLeft: '10px' }}>
+              {language === 'en' ? 'Match Log →' : 'Histórico →'}
             </span>
           </div>
         )}
@@ -1665,6 +1777,26 @@ const BoardGameContent: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* FEEDBACK VISUAL AO VIVO DAS AÇÕES NA MESA (ESTILO BGA) */}
+      <TableActionToast />
+
+      {/* TELA INICIAL DE ENTRADA LIMPA (PRIMEIRA VISITA OU MENU) */}
+      <WelcomeStartModal
+        isOpen={welcomeModalOpen && !multiplayerModalOpen && !playerAidModalOpen}
+        playerCount={playerCount}
+        onSelectPlayerCount={(cnt) => setPlayerCount(cnt)}
+        onStartLocal={() => dismissWelcome()}
+        onOpenOnline={() => {
+          dismissWelcome();
+          setMultiplayerModalOpen(true);
+        }}
+        onOpenPlayerAid={() => {
+          dismissWelcome();
+          setPlayerAidModalOpen(true);
+        }}
+        onClose={() => dismissWelcome()}
+      />
 
       {/* CHAT AO VIVO ENTRE JOGADORES (VISÍVEL APENAS EM SALA ONLINE) */}
       <RoomChatWidget />
