@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookOpen, X, ShieldAlert, CheckCircle, HelpCircle, ExternalLink, Dices, Award, Zap } from 'lucide-react';
 import { soundFx } from '../utils/audio';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface RulebookHelpModalProps {
   isOpen: boolean;
@@ -9,6 +10,7 @@ interface RulebookHelpModalProps {
 
 export const RulebookHelpModal: React.FC<RulebookHelpModalProps> = ({ isOpen, onClose }) => {
   const [activeTab, setActiveTab] = useState<'turn' | 'patch' | 'tokens' | 'bounty' | 'manual'>('turn');
+  const { language } = useLanguage();
 
   if (!isOpen) return null;
 
@@ -267,13 +269,15 @@ export const RulebookHelpModal: React.FC<RulebookHelpModalProps> = ({ isOpen, on
             <div style={{ textAlign: 'center', padding: '20px 10px' }}>
               <BookOpen size={48} color="#00e5ff" style={{ margin: '0 auto 12px' }} />
               <h3 style={{ color: '#fff', fontSize: '16px', fontFamily: 'monospace', marginBottom: '8px' }}>
-                Manual Completo de Regras Oficiais (V1.4)
+                {language === 'en' ? 'Official Complete Rulebook (V1.4)' : 'Manual Completo de Regras Oficiais (V1.4)'}
               </h3>
               <p style={{ color: '#9ca3af', fontSize: '12px', maxWidth: '480px', margin: '0 auto 16px' }}>
-                Você pode abrir o manual oficial com diagrama de componentes, compêndio das 80 vulnerabilidades, 48 ferramentas, 24 eventos e cenários avançados em uma nova aba do navegador:
+                {language === 'en'
+                  ? 'Open the full official rulebook with component list, all 80 vulnerabilities, 48 tools, 24 events, and optional game modes in a new browser tab:'
+                  : 'Você pode abrir o manual oficial com diagrama de componentes, compêndio das 80 vulnerabilidades, 48 ferramentas, 24 eventos e cenários avançados em uma nova aba do navegador:'}
               </p>
               <a
-                href="/pwned-manual-sucesso-v1.html"
+                href={language === 'en' ? '/pwned-manual-sucesso-v1-en.html' : '/pwned-manual-sucesso-v1.html'}
                 target="_blank"
                 rel="noreferrer"
                 style={{
@@ -290,7 +294,7 @@ export const RulebookHelpModal: React.FC<RulebookHelpModalProps> = ({ isOpen, on
                   fontSize: '13px'
                 }}
               >
-                Abrir Manual Completo V1.4 <ExternalLink size={16} />
+                {language === 'en' ? 'Open Complete Rulebook V1.4' : 'Abrir Manual Completo V1.4'} <ExternalLink size={16} />
               </a>
             </div>
           )}

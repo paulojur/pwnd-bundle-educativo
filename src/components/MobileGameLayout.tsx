@@ -2747,7 +2747,7 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
             <span style={{ fontSize: '12.5px', fontWeight: 900 }}>📖 {t('nav.manual')}</span>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
               <button
-                onClick={() => window.open('/pwned-manual-sucesso-v1.html', '_blank')}
+                onClick={() => window.open(language === 'en' ? '/pwned-manual-sucesso-v1-en.html' : '/pwned-manual-sucesso-v1.html', '_blank')}
                 style={{
                   padding: '6px 10px',
                   background: '#334155',
@@ -2787,8 +2787,8 @@ export const MobileGameLayout: React.FC<MobileGameLayoutProps> = ({
             </div>
           </div>
           <iframe
-            src="/pwned-manual-sucesso-v1.html"
-            title="PWNED Official Rulebook"
+            src={language === 'en' ? '/pwned-manual-sucesso-v1-en.html' : '/pwned-manual-sucesso-v1.html'}
+            title={language === 'en' ? 'PWNED Official Rulebook' : 'Manual Oficial PWNED'}
             style={{ flex: 1, width: '100%', border: 'none', background: '#0b0d11' }}
           />
         </div>

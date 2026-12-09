@@ -813,7 +813,10 @@ const BoardGameContent: React.FC = () => {
             </button>
 
             <button
-              onClick={() => { soundFx.playClick(); window.open('/pwned-manual-sucesso-v1.html', '_blank'); }}
+              onClick={() => {
+                soundFx.playClick();
+                window.open(language === 'en' ? '/pwned-manual-sucesso-v1-en.html' : '/pwned-manual-sucesso-v1.html', '_blank');
+              }}
               title={t('nav.manual')}
               style={{
                 padding: '5px 10px',

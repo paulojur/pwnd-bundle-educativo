@@ -8,6 +8,8 @@
       try {
         if (sessionStorage.getItem('pwnd_playtest_auth_token_v1') !== 'granted') {
           window.location.replace('/?denied=true');
+        } else if (new URLSearchParams(window.location.search).get('lang') === 'en') {
+          window.location.replace('/pwned-manual-sucesso-v1-en.html' + window.location.hash);
         }
       } catch (e) {
         window.location.replace('/?denied=true');
@@ -148,6 +150,43 @@
       font-size: 0.8rem;
       color: var(--text-muted);
       font-style: italic;
+    }
+
+    .lang-switcher {
+      display: flex;
+      gap: 0.4rem;
+      margin-top: 0.85rem;
+    }
+
+    .lang-btn {
+      flex: 1;
+      text-align: center;
+      font-family: 'Share Tech Mono', monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 0.35rem 0.5rem;
+      border-radius: 6px;
+      text-decoration: none;
+      border: 1px solid var(--border-color);
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.03);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .lang-btn:hover {
+      color: #fff;
+      border-color: var(--cyan);
+      background: rgba(0, 229, 255, 0.08);
+    }
+
+    .lang-btn.active {
+      color: #0b0d11;
+      background: var(--accent);
+      border-color: var(--accent);
+      box-shadow: 0 0 10px var(--accent-glow);
+      cursor: default;
+      pointer-events: none;
     }
 
     .toc-list {
@@ -341,6 +380,20 @@
       border-radius: 4px;
       margin-right: 4px;
     }
+
+    @media (max-width: 900px) {
+      .doc-layout {
+        flex-direction: column;
+        padding: 1rem;
+        gap: 1.5rem;
+      }
+
+      .toc {
+        width: 100%;
+        position: static;
+        max-height: none;
+      }
+    }
   </style>
 </head>
 
@@ -356,6 +409,12 @@
         <div
           style="margin-top: 0.6rem; font-size: 0.75rem; color: #00ff00; font-family: 'Share Tech Mono', monospace; letter-spacing: 0.5px;">
           👥 2 a 6 Jogadores &nbsp;|&nbsp; ⏳ 45-90 min &nbsp;|&nbsp; 🎂 14+ anos
+        </div>
+        <div class="lang-switcher" role="group" aria-label="Seletor de Idioma">
+          <span class="lang-btn active" aria-current="true">🇧🇷 PT</span>
+          <a href="/pwned-manual-sucesso-v1-en.html" class="lang-btn"
+            onclick="try{localStorage.setItem('pwnd_lang','en');}catch(e){} window.location.href='/pwned-manual-sucesso-v1-en.html'+window.location.hash; return false;">🇺🇸
+            EN</a>
         </div>
       </div>
       <ul class="toc-list">
